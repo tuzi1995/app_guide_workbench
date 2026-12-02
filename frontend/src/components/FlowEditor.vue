@@ -33,6 +33,7 @@ import {
 let lf = null
 let syncing = false // 防止 store → 画布的回写又触发画布 → store，形成循环
 let fitTimer = null // 画布尺寸变化后的「适应画布」防抖
+let unbindNativeDrop = null
 const zoomPercent = ref(100)
 const searchText = ref('')
 const searchFocused = ref(false)
@@ -55,6 +56,19 @@ function updateZoomLabel() {
 
 function onWindowKeydown(event) {
   if (event.key === 'Escape' && expanded.value) expanded.value = false
+  const isEditing = event.target instanceof Element
+    && !!event.target.closest('input, textarea, [contenteditable="true"]')
+  if (isEditing || !(event.metaKey || event.ctrlKey)) return
+
+  const key = event.key.toLowerCase()
+  if (key === 'z') {
+    event.preventDefault()
+    if (event.shiftKey) onRedo()
+    else onUndo()
+  } else if (key === 'y') {
+    event.preventDefault()
+    onRedo()
+  }
 }
 
 /**
@@ -145,6 +159,11 @@ function bindEvents(container) {
     actions.selectNode(data?.id || '')
   })
 
+  // 选中连线后，在工具栏启用删除按钮。
+  lf.on('edge:click', ({ data }) => {
+    actions.selectEdge(data?.id || '')
+  })
+
   // 空白处点击 → 取消选中
   lf.on('blank:click', () => {
     actions.selectNode('')
@@ -188,7 +207,10 @@ function bindEvents(container) {
   // 删除连线 → 落库
   lf.on('edge:delete', ({ data }) => {
     if (syncing) return
-    actions.removeEdge(data?.id)
+    // Store 发起的删除也会通知 LogicFlow，只有连线仍在 store 时才需要落库。
+    if ((state.graph?.edges || []).some((edge) => edge.id === data?.id)) {
+      actions.removeEdge(data.id)
+    }
   })
 
   // 节点上的按钮：替换截图 / 删除节点（事件委托，绑在画布容器上）
@@ -215,21 +237,36 @@ function bindEvents(container) {
  * LogicFlow 的 blank:drop 是它自己拖动画布时的 pointer 事件，接收不到 dataTransfer。
  */
 function bindNativeDrop(container) {
-  container.addEventListener('dragover', (event) => {
+  // Capture DnD before LogicFlow's SVG/HTML overlays see the events.
+  // Retain a plain-text filename fallback for browsers that hide custom MIME data.
+  const onDragOver = (event) => {
     if (!event.dataTransfer) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'copy'
-  })
+    container.classList.add('is-drop-target')
+  }
 
-  container.addEventListener('drop', (event) => {
+  const onDragLeave = (event) => {
+    if (!container.contains(event.relatedTarget)) container.classList.remove('is-drop-target')
+  }
+
+  const onDrop = (event) => {
     event.preventDefault()
+    event.stopPropagation()
+    container.classList.remove('is-drop-target')
+    const transfer = event.dataTransfer
     const raw = event.dataTransfer?.getData('application/x-app-shot')
-    if (!raw) return
     let payload
-    try {
-      payload = JSON.parse(raw)
-    } catch (err) {
-      return
+    if (raw) {
+      try {
+        payload = JSON.parse(raw)
+      } catch (err) {
+        return
+      }
+    } else {
+      const filename = transfer?.getData('text/plain')?.trim()
+      if (!filename) return
+      payload = { filename }
     }
     // getPointByClient 返回 { domOverlayPosition, canvasOverlayPosition }
     const point = lf.getPointByClient(event.clientX, event.clientY)
@@ -243,7 +280,19 @@ function bindNativeDrop(container) {
       y: Math.round(y),
     })
     actions.toast('success', '已新建节点')
-  })
+  }
+
+  container.addEventListener('dragenter', onDragOver, true)
+  container.addEventListener('dragover', onDragOver, true)
+  container.addEventListener('dragleave', onDragLeave, true)
+  container.addEventListener('drop', onDrop, true)
+  return () => {
+    container.removeEventListener('dragenter', onDragOver, true)
+    container.removeEventListener('dragover', onDragOver, true)
+    container.removeEventListener('dragleave', onDragLeave, true)
+    container.removeEventListener('drop', onDrop, true)
+    container.classList.remove('is-drop-target')
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -258,9 +307,9 @@ onMounted(async () => {
 
   lf = new LogicFlow({
     container,
-    grid: true,
-    gridType: 'dot',
+    grid: { size: 24, visible: true, type: 'dot' },
     edgeType: 'line',
+    stopMoveGraph: false,
     allowCreateEdge: true,
     allowDeleteNode: true,
     allowDeleteEdge: true,
@@ -284,7 +333,7 @@ onMounted(async () => {
 
   registerAppNode(lf)
   bindEvents(container)
-  bindNativeDrop(container)
+  unbindNativeDrop = bindNativeDrop(container)
   window.addEventListener('keydown', onWindowKeydown)
 
   await nextTick()
@@ -304,6 +353,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown)
+  unbindNativeDrop?.()
+  unbindNativeDrop = null
   if (fitTimer) {
     clearTimeout(fitTimer)
     fitTimer = null
@@ -379,6 +430,25 @@ function onSave() {
   actions.saveGraph()
 }
 
+async function onUndo() {
+  if (await actions.undoGraph()) renderGraph()
+}
+
+async function onRedo() {
+  if (await actions.redoGraph()) renderGraph()
+}
+
+async function onDeleteSelectedEdge() {
+  const edgeId = state.selectedEdgeId
+  if (!edgeId) return
+  try {
+    await actions.removeEdge(edgeId)
+    actions.toast('success', '连线已删除')
+  } catch (err) {
+    actions.toast('error', `删除连线失败：${err?.message || err}`)
+  }
+}
+
 function onAutoLayout() {
   if (!lf) return
   try {
@@ -391,6 +461,12 @@ function onAutoLayout() {
       if (!model) continue
       actions.updateNode(el.id, { x: Math.round(model.x), y: Math.round(model.y) })
     }
+    // AutoLayout moves node models directly; in this LogicFlow version the
+    // existing edge endpoint geometry can remain at the old coordinates.
+    // Rebuild from the just-updated store positions so arrows reattach to nodes.
+    renderGraph()
+    lf.fitView(40, 40)
+    updateZoomLabel()
     actions.toast('success', '已自动排列节点')
   } catch (err) {
     actions.toast('error', `自动布局失败：${err?.message || err}`)
@@ -421,7 +497,7 @@ function focusNode(node) {
 function onHelp() {
   actions.toast(
     'info',
-    '从左侧素材池把截图拖到画布即可建节点；在节点边缘的锚点上按住拖出连线；选中节点后可在右侧改标题与操作说明。',
+    '左侧截图拖到画布会新建截图节点；空白处按住左键拖动画布，拖动卡片可整理位置；节点边缘锚点可连线。画布展示静态截图，不会模拟或改变 APP 页面。',
   )
 }
 
@@ -436,6 +512,27 @@ defineExpose({ lf })
       </button>
       <button class="btn" type="button" @click="onAutoLayout">自动布局</button>
       <button class="btn" type="button" @click="onFitView">适应画布</button>
+      <button
+        class="btn"
+        type="button"
+        :disabled="!state.graphHistory.undo.length || state.graphHistory.busy"
+        title="撤销（⌘Z / Ctrl+Z）"
+        @click="onUndo"
+      >撤销</button>
+      <button
+        class="btn"
+        type="button"
+        :disabled="!state.graphHistory.redo.length || state.graphHistory.busy"
+        title="重做（⌘⇧Z / Ctrl+Y）"
+        @click="onRedo"
+      >重做</button>
+      <button
+        class="btn"
+        type="button"
+        :disabled="!state.selectedEdgeId"
+        title="先点击一条箭头，再删除连线"
+        @click="onDeleteSelectedEdge"
+      >删除连线</button>
       <div class="fe-zoom" aria-label="画布缩放">
         <button class="btn fe-zoom-btn" type="button" aria-label="缩小画布" title="缩小画布" @click="onZoomOut">−</button>
         <span class="fe-zoom-value">{{ zoomPercent }}%</span>
@@ -470,7 +567,7 @@ defineExpose({ lf })
         {{ expanded ? '收起画布' : '展开画布' }}
       </button>
       <button class="btn" type="button" @click="onHelp">使用说明</button>
-      <span class="fe-tip">拖入截图建节点 · 锚点拖出连线 · 单击节点编辑</span>
+      <span class="fe-tip">空白处拖动画布 · 拖入截图建节点 · 拖动卡片调整位置 · 锚点连线</span>
     </div>
     <div id="lf-container" class="fe-canvas"></div>
   </div>
@@ -596,6 +693,11 @@ defineExpose({ lf })
   flex: 1;
   min-height: 0;
   width: 100%;
+}
+
+:deep(.fe-canvas.is-drop-target) {
+  outline: 3px solid #2b6cff;
+  outline-offset: -4px;
 }
 
 .fe-tip {

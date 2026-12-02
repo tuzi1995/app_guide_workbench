@@ -62,6 +62,7 @@ export const api = {
     await Promise.all([...pendingWrites])
     return request('/api/graph', { method: 'PUT', body: {} })
   },
+  restoreGraph: (graph) => request('/api/graph', { method: 'PUT', body: graph }),
 
   createNode: (node) => request('/api/nodes', { method: 'POST', body: node }),
   updateNode: (id, patch) => request(`/api/nodes/${id}`, { method: 'PATCH', body: patch }),

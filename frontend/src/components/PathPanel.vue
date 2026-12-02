@@ -1,12 +1,15 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { state, actions } from '../store'
+import { diagnoseGraph } from '../pathDiagnostics'
 import AnnotationEditor from './AnnotationEditor.vue'
 
 defineOptions({ name: 'PathPanel' })
 
 const paths = computed(() => state.graph?.paths || [])
 const nodes = computed(() => state.graph?.nodes || [])
+const diagnostics = computed(() => diagnoseGraph(state.graph || {}))
+const diagnosticsVisible = ref(false)
 
 const selectedPath = computed(() => {
   const id = state.selectedPathId
@@ -510,6 +513,31 @@ async function doPublish(path) {
       </button>
     </header>
 
+    <section class="pp-diagnostics">
+      <button class="pp-diagnostics-toggle" type="button" @click="diagnosticsVisible = !diagnosticsVisible">
+        <span>路径检查</span>
+        <span :class="diagnostics.length ? 'has-issues' : 'is-clear'">
+          {{ diagnostics.length ? `${diagnostics.length} 项待处理` : '检查通过' }}
+        </span>
+        <span>{{ diagnosticsVisible ? '收起' : '查看' }}</span>
+      </button>
+      <ul v-if="diagnosticsVisible" class="pp-diagnostics-list" aria-live="polite">
+        <li v-if="!diagnostics.length" class="pp-diagnostics-empty">所有路径检查通过。</li>
+        <li v-for="(issue, index) in diagnostics" :key="`${issue.code}:${issue.pathId}:${issue.nodeId}:${index}`">
+          <button
+            class="pp-diagnostic"
+            :class="`is-${issue.severity}`"
+            type="button"
+            :disabled="!issue.pathId"
+            @click="issue.pathId && actions.selectPath(issue.pathId)"
+          >
+            <span v-if="issue.pathName" class="pp-diagnostic-path">{{ issue.pathName }}</span>
+            <span>{{ issue.message }}</span>
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <!-- 新建路径表单 -->
     <form v-if="showCreate" class="pp-create" @submit.prevent="submitCreate">
       <label for="pp-new-title">路径标题</label>
@@ -797,6 +825,70 @@ async function doPublish(path) {
   font-weight: 600;
   color: #1f2430;
 }
+
+.pp-diagnostics {
+  flex: none;
+  border: 1px solid #e5e8ec;
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.pp-diagnostics-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  background: #fff;
+  color: #3d4655;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pp-diagnostics-toggle .has-issues { color: #a85b00; }
+.pp-diagnostics-toggle .is-clear { color: #16794c; }
+
+.pp-diagnostics-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 210px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 8px 8px;
+  list-style: none;
+}
+
+.pp-diagnostics-empty {
+  padding: 6px 4px;
+  color: #16794c;
+  font-size: 12px;
+}
+
+.pp-diagnostic {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: #fff8ed;
+  color: #784700;
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pp-diagnostic.is-error { background: #fff2f0; color: #a12b22; }
+.pp-diagnostic:disabled { cursor: default; }
+.pp-diagnostic-path { font-weight: 600; }
 
 .btn {
   border: 1px solid #dfe3e8;

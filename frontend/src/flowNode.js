@@ -15,7 +15,7 @@ export const NODE_HEIGHT = 340
 const STYLE_ID = 'ag-node-style'
 
 export const NODE_CSS = `
-.ag-node{width:${NODE_WIDTH}px;height:${NODE_HEIGHT}px;box-sizing:border-box;display:flex;flex-direction:column;background:#fff;border:1px solid #e5e8ec;border-radius:12px;box-shadow:0 2px 8px rgba(20,24,33,.08);overflow:hidden;position:relative;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:#1f2430;}
+.ag-node{width:${NODE_WIDTH}px;height:${NODE_HEIGHT}px;box-sizing:border-box;display:flex;flex-direction:column;background:#fff;border:1px solid #e5e8ec;border-radius:12px;box-shadow:0 2px 8px rgba(20,24,33,.08);overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:#1f2430;}
 .ag-node--changed{border:2px solid #f0a020;box-shadow:0 2px 12px rgba(240,160,32,.28);}
 .ag-head{flex:none;display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #f0f2f5;background:#fff;}
 .ag-index{flex:none;width:20px;height:20px;border-radius:50%;background:#2b6cff;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;}

@@ -28,11 +28,80 @@ export const state = reactive({
   loading: false,
   saving: false,
   backendOnline: false,
+  graphHistory: { undo: [], redo: [], busy: false },
 })
 
 let toastSeq = 0
+const MAX_GRAPH_HISTORY = 100
+
+function graphSnapshot() {
+  return {
+    nodes: JSON.parse(JSON.stringify(state.graph.nodes || [])),
+    edges: JSON.parse(JSON.stringify(state.graph.edges || [])),
+    paths: (state.graph.paths || []).map((path) => ({
+      id: path.id,
+      node_ids: JSON.parse(JSON.stringify(path.node_ids || [])),
+    })),
+  }
+}
+
+function rememberGraphChange(before) {
+  if (JSON.stringify(before) === JSON.stringify(graphSnapshot())) return
+  state.graphHistory.undo.push(before)
+  if (state.graphHistory.undo.length > MAX_GRAPH_HISTORY) state.graphHistory.undo.shift()
+  state.graphHistory.redo = []
+}
+
+async function restoreGraphSnapshot(snapshot) {
+  const pathSteps = new Map(snapshot.paths.map((path) => [path.id, path.node_ids]))
+  const paths = (state.graph.paths || []).map((path) => ({
+    ...path,
+    ...(pathSteps.has(path.id) ? { node_ids: JSON.parse(JSON.stringify(pathSteps.get(path.id))) } : {}),
+  }))
+  await api.restoreGraph({ nodes: snapshot.nodes, edges: snapshot.edges, paths })
+  await actions.loadGraph()
+  await actions.loadPaths()
+  if (state.selectedNodeId && !state.graph.nodes.some((node) => node.id === state.selectedNodeId)) {
+    state.selectedNodeId = ''
+  }
+  if (state.selectedEdgeId && !state.graph.edges.some((edge) => edge.id === state.selectedEdgeId)) {
+    state.selectedEdgeId = ''
+  }
+}
 
 export const actions = {
+  async undoGraph() {
+    const history = state.graphHistory
+    if (history.busy || !history.undo.length) return false
+    const target = history.undo[history.undo.length - 1]
+    const current = graphSnapshot()
+    history.busy = true
+    try {
+      await restoreGraphSnapshot(target)
+      history.undo.pop()
+      history.redo.push(current)
+      return true
+    } finally {
+      history.busy = false
+    }
+  },
+
+  async redoGraph() {
+    const history = state.graphHistory
+    if (history.busy || !history.redo.length) return false
+    const target = history.redo[history.redo.length - 1]
+    const current = graphSnapshot()
+    history.busy = true
+    try {
+      await restoreGraphSnapshot(target)
+      history.redo.pop()
+      history.undo.push(current)
+      return true
+    } finally {
+      history.busy = false
+    }
+  },
+
   // ---------------------------------------------------------- 提示消息
   toast(type, message) {
     const id = ++toastSeq
@@ -123,9 +192,11 @@ export const actions = {
 
   // ---------------------------------------------------------- 节点
   async createNode(partial = {}) {
+    const before = graphSnapshot()
     const res = await api.createNode(partial)
     const node = res?.data || res
     if (node?.id) state.graph.nodes.push(node)
+    rememberGraphChange(before)
     return node
   },
 
@@ -133,6 +204,7 @@ export const actions = {
   async updateNode(nodeId, patch = {}) {
     const node = state.graph.nodes.find((n) => n.id === nodeId)
     if (!node) return null
+    const before = graphSnapshot()
     const backup = {}
     for (const key of Object.keys(patch)) backup[key] = node[key]
     Object.assign(node, patch)
@@ -145,6 +217,7 @@ export const actions = {
       if (fresh?.affected_paths?.length) {
         await actions.loadPaths()
       }
+      rememberGraphChange(before)
       return node
     } catch (err) {
       Object.assign(node, backup)
@@ -154,6 +227,7 @@ export const actions = {
   },
 
   async removeNode(nodeId) {
+    const before = graphSnapshot()
     const res = await api.deleteNode(nodeId)
     state.graph.nodes = state.graph.nodes.filter((n) => n.id !== nodeId)
     state.graph.edges = state.graph.edges.filter(
@@ -167,6 +241,7 @@ export const actions = {
     })
     if (state.selectedNodeId === nodeId) state.selectedNodeId = ''
     await actions.loadPaths()
+    rememberGraphChange(before)
     return res
   },
 
@@ -176,6 +251,7 @@ export const actions = {
    * 这里把结果同步回本地状态。
    */
   async uploadScreenshot(nodeId, file) {
+    const before = graphSnapshot()
     const res = await api.uploadNodeScreenshot(nodeId, file)
     const data = res?.data || {}
     const node = state.graph.nodes.find((n) => n.id === nodeId)
@@ -183,21 +259,26 @@ export const actions = {
     if (data.affected_paths?.length) {
       await actions.loadPaths()
     }
+    rememberGraphChange(before)
     return res
   },
 
   // ---------------------------------------------------------- 连线
   async createEdge(edge) {
+    const before = graphSnapshot()
     const res = await api.createEdge(edge)
     const created = res?.data || res
     if (created?.id) state.graph.edges.push(created)
+    rememberGraphChange(before)
     return created
   },
 
   async removeEdge(edgeId) {
+    const before = graphSnapshot()
     const res = await api.deleteEdge(edgeId)
     state.graph.edges = state.graph.edges.filter((e) => e.id !== edgeId)
     if (state.selectedEdgeId === edgeId) state.selectedEdgeId = ''
+    rememberGraphChange(before)
     return res
   },
 
