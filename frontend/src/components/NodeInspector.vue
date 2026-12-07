@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { state, actions } from '../store'
+import ModelVariantsEditor from './ModelVariantsEditor.vue'
 
 defineOptions({ name: 'NodeInspector' })
 
@@ -9,6 +10,9 @@ const node = computed(() => {
   if (!id) return null
   return (state.graph?.nodes || []).find((n) => n.id === id) || null
 })
+
+const selectedPath = computed(() =>
+  (state.paths || []).find((path) => path.id === state.selectedPathId) || null)
 
 // 路径里引用了这个节点的路径 —— 截图更新后这些路径都需要重新渲染
 const affectedPaths = computed(() => {
@@ -22,6 +26,21 @@ const affectedPaths = computed(() => {
 const form = ref({ title: '', action: '', description: '' })
 // 当前正在输入的字段：store 侧被外部改写时不要覆盖用户正在输入的内容
 const activeField = ref('')
+const acknowledging = ref(false)
+
+async function acknowledgeChange() {
+  const current = node.value
+  if (!current?.changed || acknowledging.value) return
+  acknowledging.value = true
+  try {
+    await actions.acknowledgeNodeChange(current.id)
+    actions.toast('success', '已确认知悉，改版标记已清除')
+  } catch (err) {
+    actions.toast('error', `清除改版标记失败：${err?.message || err}`)
+  } finally {
+    acknowledging.value = false
+  }
+}
 
 function resetForm() {
   form.value = {
@@ -248,6 +267,12 @@ function shotUrl(name) {
         />
       </div>
 
+      <ModelVariantsEditor
+        :node="node"
+        :models="state.models"
+        :current-model="selectedPath?.product_name || ''"
+      />
+
       <div v-if="node.changed" class="ni-changed">
         <p class="ni-changed-title">
           该节点截图已更新（差异度 {{ Math.round((node.diff_ratio || 0) * 100) }}%，第
@@ -258,6 +283,18 @@ function shotUrl(name) {
           <li v-for="p in affectedPaths" :key="p.id">{{ p.title || p.id }}</li>
         </ul>
         <p v-else class="ni-changed-sub">该节点暂未被任何路径引用。</p>
+        <div class="ni-changed-footer">
+          <p class="ni-changed-note">确认后仅清除提醒，不撤销当前截图或修改路径。</p>
+          <button
+            class="btn ni-ack"
+            type="button"
+            :disabled="acknowledging"
+            title="不会撤销截图、上一版记录或路径内容"
+            @click="acknowledgeChange"
+          >
+            {{ acknowledging ? '确认中…' : '确认已知悉' }}
+          </button>
+        </div>
       </div>
 
       <button class="btn btn-danger" type="button" @click="onDelete">删除节点</button>
@@ -433,8 +470,8 @@ function shotUrl(name) {
 }
 
 .ni-changed {
-  border: 1px solid #f3c6c6;
-  background: #fdf2f2;
+  border: 1px solid #f0dfbf;
+  background: #fffaf2;
   border-radius: 10px;
   padding: 10px 12px;
 }
@@ -443,20 +480,51 @@ function shotUrl(name) {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-  color: #e5484d;
+  color: #8a5500;
 }
 
 .ni-changed-sub {
   margin: 6px 0 0;
   font-size: 12px;
-  color: #8a4a4c;
+  color: #766549;
 }
 
 .ni-affected {
   margin: 4px 0 0;
   padding-left: 18px;
   font-size: 12px;
-  color: #8a4a4c;
+  color: #766549;
+}
+
+.ni-changed-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #f0dfbf;
+}
+
+.ni-changed-note {
+  flex: 1 1 150px;
+  margin: 0;
+  color: #766549;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ni-ack {
+  flex: none;
+  border-color: #dfac5c;
+  background: #fff;
+  color: #8a5500;
+}
+
+.ni-ack:hover:not(:disabled) {
+  border-color: #b97916;
+  background: #fff5e6;
+  color: #744600;
 }
 .ni-shot-preview { padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .ni-resolution-warning { margin: 0; font-size: 12px; color: #a65b00; }

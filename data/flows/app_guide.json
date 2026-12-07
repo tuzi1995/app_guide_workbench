@@ -1,7 +1,7 @@
 {
   "project_id": "app_guide",
   "title": "自检图",
-  "updated_at": "2026-12-02T09:15:25+08:00",
+  "updated_at": "2026-12-02T15:52:45+08:00",
   "nodes": [
     {
       "action": "",
@@ -31,8 +31,8 @@
       "screenshot_prev": "",
       "screenshot_version": 2,
       "title": "发现",
-      "x": 195,
-      "y": 210
+      "x": -524,
+      "y": 174
     },
     {
       "action": "点击右上角三个点",
@@ -45,8 +45,8 @@
       "screenshot_prev": "",
       "screenshot_version": 1,
       "title": "更多",
-      "x": 586,
-      "y": 63
+      "x": 280,
+      "y": -89
     },
     {
       "action": "点击右上角四叶草图标",
@@ -58,8 +58,8 @@
       "screenshot_prev": "",
       "screenshot_version": 1,
       "title": "全部商品",
-      "x": 609,
-      "y": 273,
+      "x": 40,
+      "y": 311,
       "affected_paths": []
     },
     {
@@ -72,8 +72,8 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 183,
-      "y": 580
+      "x": 43,
+      "y": 738
     },
     {
       "id": "n5",
@@ -85,8 +85,8 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 490,
-      "y": 602
+      "x": 348,
+      "y": 739
     },
     {
       "id": "n6",
@@ -98,8 +98,8 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 801,
-      "y": 598
+      "x": 664,
+      "y": 740
     },
     {
       "id": "n7",
@@ -111,8 +111,8 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 1059,
-      "y": 601
+      "x": 974,
+      "y": 740
     },
     {
       "id": "n8",
@@ -122,10 +122,10 @@
       "screenshot": "952d3b80470629c6.png",
       "screenshot_prev": "e96715bca9369080.png",
       "screenshot_version": 3,
-      "changed": true,
-      "diff_ratio": 0.7243,
-      "x": 188,
-      "y": 977
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -438,
+      "y": 1489
     },
     {
       "id": "n11",
@@ -137,8 +137,8 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 923,
-      "y": 978
+      "x": 290,
+      "y": 1495
     },
     {
       "id": "n9",
@@ -150,8 +150,21 @@
       "screenshot_version": 1,
       "changed": false,
       "diff_ratio": 0.0,
-      "x": 600,
-      "y": 1255
+      "x": -70,
+      "y": 1490
+    },
+    {
+      "id": "n10",
+      "title": "新步骤",
+      "action": "",
+      "description": "",
+      "screenshot": "2ca14709b7c7e125.png",
+      "screenshot_prev": "",
+      "screenshot_version": 1,
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -434,
+      "y": 1107
     }
   ],
   "edges": [
@@ -168,18 +181,6 @@
       "label": ""
     },
     {
-      "id": "e1",
-      "source": "n8",
-      "target": "n11",
-      "label": ""
-    },
-    {
-      "id": "e2",
-      "source": "n11",
-      "target": "n9",
-      "label": ""
-    },
-    {
       "id": "e3",
       "source": "n8",
       "target": "n9",
@@ -189,6 +190,30 @@
       "id": "e4",
       "source": "n9",
       "target": "n11",
+      "label": ""
+    },
+    {
+      "id": "0834d747-8cd1-4362-991d-1acc7c8a7fe0",
+      "source": "n4",
+      "target": "n5",
+      "label": ""
+    },
+    {
+      "id": "056dc0a9-2c57-4cc9-a761-a1a7880ef21f",
+      "source": "n5",
+      "target": "n6",
+      "label": ""
+    },
+    {
+      "id": "6bfa42ea-c533-47fc-a9e2-e2a75b828366",
+      "source": "n6",
+      "target": "n7",
+      "label": ""
+    },
+    {
+      "id": "665942ad-f6e6-4835-a085-805de26410b7",
+      "source": "n1",
+      "target": "n4",
       "label": ""
     }
   ],
@@ -252,8 +277,8 @@
       "kb_published_at": null,
       "kb_published_result": null,
       "kb_wiki_id": "p2",
-      "long_image_path": "/Users/tuzi/个人项目/One/app_guide_workbench/data/exports/p2/4/long.png",
-      "long_image_url": "/media/exports/p2/4/long.png",
+      "long_image_path": "/Users/tuzi/个人项目/One/app_guide_workbench/data/exports/p2/5/long.png",
+      "long_image_url": "/media/exports/p2/5/long.png",
       "node_ids": [
         "n1",
         "n4",
@@ -264,9 +289,9 @@
       "product_category_name": "",
       "product_name": "",
       "question": "",
-      "render_version": 4,
-      "rendered_at": "2026-11-16T18:14:48+08:00",
-      "stale": true,
+      "render_version": 5,
+      "rendered_at": "2026-12-02T14:08:36+08:00",
+      "stale": false,
       "step_count": 1,
       "title": "预约安装"
     },

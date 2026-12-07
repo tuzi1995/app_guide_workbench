@@ -27,79 +27,145 @@ export const state = reactive({
   render: null,
   loading: false,
   saving: false,
+  // 所有画布编辑都经专用接口自动落库；这里展示整批写入的真实状态。
+  saveStatus: { phase: 'idle', message: '画布更改会自动保存' },
   backendOnline: false,
-  graphHistory: { undo: [], redo: [], busy: false },
+  graphHistory: { undo: [], redo: [], busy: false, pending: 0 },
 })
 
 let toastSeq = 0
 const MAX_GRAPH_HISTORY = 100
 
-function graphSnapshot() {
-  return {
-    nodes: JSON.parse(JSON.stringify(state.graph.nodes || [])),
-    edges: JSON.parse(JSON.stringify(state.graph.edges || [])),
-    paths: (state.graph.paths || []).map((path) => ({
-      id: path.id,
-      node_ids: JSON.parse(JSON.stringify(path.node_ids || [])),
-    })),
+const clone = (value) => JSON.parse(JSON.stringify(value))
+let writeQueue = Promise.resolve()
+
+function queueGraphWrite(work) {
+  // 只有新的一批写入才清除上一批错误；同批后续请求成功不能掩盖失败。
+  if (state.graphHistory.pending === 0) {
+    state.saveStatus.phase = 'saving'
+    state.saveStatus.message = '正在保存画布更改…'
   }
+  state.graphHistory.pending += 1
+  // 返回带 finally 的 Promise，确保 await 编辑结束时 pending 已收尾，撤销不会被误阻塞。
+  const result = writeQueue.then(work).then(
+    (value) => value,
+    (err) => {
+      state.saveStatus.phase = 'error'
+      state.saveStatus.message = `自动保存失败：${err?.message || err}`
+      throw err
+    },
+  ).finally(() => {
+    state.graphHistory.pending -= 1
+    if (state.graphHistory.pending === 0 && state.saveStatus.phase === 'saving') {
+      state.saveStatus.phase = 'saved'
+      state.saveStatus.message = '画布更改已自动保存'
+    }
+  })
+  writeQueue = result.catch(() => {})
+  return result
 }
 
-function rememberGraphChange(before) {
-  if (JSON.stringify(before) === JSON.stringify(graphSnapshot())) return
-  state.graphHistory.undo.push(before)
+function graphSnapshot() {
+  return clone({
+    nodes: state.graph.nodes.map(({ affected_paths, ...node }) => node),
+    edges: state.graph.edges,
+    paths: state.graph.paths.map(({ current_output, ...path }) => clone({
+      ...path,
+      node_ids: path.node_ids || [],
+      annotations: path.annotations || {},
+      annotation_invalidated_nodes: path.annotation_invalidated_nodes || [],
+    })),
+  })
+}
+
+function changesBetween(before, after) {
+  return Object.fromEntries(Object.keys(before).map((key) => {
+    const old = new Map(before[key].map((item) => [item.id, item]))
+    const next = new Map(after[key].map((item) => [item.id, item]))
+    const ids = new Set([...old.keys(), ...next.keys()])
+    const edits = []
+    for (const id of ids) {
+      const from = old.get(id) || null
+      const to = next.get(id) || null
+      if (JSON.stringify(from) === JSON.stringify(to)) continue
+      edits.push({ id, from, to, index: after[key].findIndex((item) => item.id === id),
+        previous_index: before[key].findIndex((item) => item.id === id) })
+    }
+    return [key, edits]
+  }))
+}
+
+function rememberGraphChange(changes) {
+  if (!Object.values(changes).some((edits) => edits.length)) return
+  state.graphHistory.undo.push(changes)
   if (state.graphHistory.undo.length > MAX_GRAPH_HISTORY) state.graphHistory.undo.shift()
   state.graphHistory.redo = []
 }
 
-async function restoreGraphSnapshot(snapshot) {
-  const pathSteps = new Map(snapshot.paths.map((path) => [path.id, path.node_ids]))
-  const paths = (state.graph.paths || []).map((path) => ({
-    ...path,
-    ...(pathSteps.has(path.id) ? { node_ids: JSON.parse(JSON.stringify(pathSteps.get(path.id))) } : {}),
-  }))
-  await api.restoreGraph({ nodes: snapshot.nodes, edges: snapshot.edges, paths })
-  await actions.loadGraph()
-  await actions.loadPaths()
-  if (state.selectedNodeId && !state.graph.nodes.some((node) => node.id === state.selectedNodeId)) {
-    state.selectedNodeId = ''
+function editGraph(work) {
+  return queueGraphWrite(async () => {
+    const before = graphSnapshot()
+    const result = await work()
+    rememberGraphChange(changesBetween(before, graphSnapshot()))
+    return result
+  })
+}
+
+function syncGraph(graph) {
+  state.graph = { title: graph.title || '', nodes: graph.nodes || [], edges: graph.edges || [], paths: graph.paths || [] }
+  for (const [key, items] of [
+    ['selectedNodeId', state.graph.nodes], ['selectedEdgeId', state.graph.edges], ['selectedPathId', state.graph.paths],
+  ]) {
+    if (state[key] && !items.some((item) => item.id === state[key])) state[key] = ''
   }
-  if (state.selectedEdgeId && !state.graph.edges.some((edge) => edge.id === state.selectedEdgeId)) {
-    state.selectedEdgeId = ''
+}
+
+async function applyHistoryChanges(changes) {
+  const response = await api.restoreGraph(changes)
+  syncGraph(response.data.graph)
+  state.paths = response.data.paths
+}
+
+async function moveHistory(from, to) {
+  const history = state.graphHistory
+  if (history.busy || history.pending || !history[from].length) return false
+  history.busy = true
+  try {
+    return await queueGraphWrite(async () => {
+      const entry = history[from].at(-1)
+      const changes = from === 'undo'
+        ? Object.fromEntries(Object.entries(entry).map(([key, edits]) =>
+            [key, edits.map((edit) => ({ ...edit, from: edit.to, to: edit.from, index: edit.previous_index }))]))
+        : entry
+      await applyHistoryChanges(changes)
+      history[from].pop()
+      history[to].push(entry)
+      return true
+    })
+  } catch (err) {
+    actions.toast('error', `${from === 'undo' ? '撤销' : '重做'}失败：${err?.message || err}`)
+    return false
+  } finally {
+    history.busy = false
   }
 }
 
 export const actions = {
-  async undoGraph() {
-    const history = state.graphHistory
-    if (history.busy || !history.undo.length) return false
-    const target = history.undo[history.undo.length - 1]
-    const current = graphSnapshot()
-    history.busy = true
-    try {
-      await restoreGraphSnapshot(target)
-      history.undo.pop()
-      history.redo.push(current)
-      return true
-    } finally {
-      history.busy = false
-    }
-  },
+  undoGraph: () => moveHistory('undo', 'redo'),
+  redoGraph: () => moveHistory('redo', 'undo'),
 
-  async redoGraph() {
-    const history = state.graphHistory
-    if (history.busy || !history.redo.length) return false
-    const target = history.redo[history.redo.length - 1]
-    const current = graphSnapshot()
-    history.busy = true
-    try {
-      await restoreGraphSnapshot(target)
-      history.redo.pop()
-      history.undo.push(current)
-      return true
-    } finally {
-      history.busy = false
-    }
+  updateNodePositions(positions) {
+    return editGraph(async () => {
+      const before = graphSnapshot()
+      const edits = before.nodes
+        .filter(node => positions.has(node.id))
+        .map(node => ({ ...node, ...positions.get(node.id) }))
+      if (edits.length) await api.updateNodePositions(edits)
+      for (const fresh of edits) {
+        const current = state.graph.nodes.find(node => node.id === fresh.id)
+        if (current) Object.assign(current, fresh)
+      }
+    })
   },
 
   // ---------------------------------------------------------- 提示消息
@@ -136,19 +202,14 @@ export const actions = {
 
   async loadGraph() {
     const res = await api.getGraph()
-    const g = res?.data || res
-    state.graph = {
-      title: g?.title || '',
-      nodes: g?.nodes || [],
-      edges: g?.edges || [],
-      paths: g?.paths || [],
-    }
+    syncGraph(res?.data || res || {})
     return state.graph
   },
 
   async saveGraph() {
     state.saving = true
     try {
+      await writeQueue
       const res = await api.saveGraph()
       const data = res?.data || {}
       if (data.warnings && Object.keys(data.warnings).length) {
@@ -191,95 +252,121 @@ export const actions = {
   },
 
   // ---------------------------------------------------------- 节点
-  async createNode(partial = {}) {
-    const before = graphSnapshot()
-    const res = await api.createNode(partial)
-    const node = res?.data || res
-    if (node?.id) state.graph.nodes.push(node)
-    rememberGraphChange(before)
-    return node
-  },
-
-  /** 更新节点属性：先本地改，再同步后端，失败则回滚。 */
-  async updateNode(nodeId, patch = {}) {
-    const node = state.graph.nodes.find((n) => n.id === nodeId)
-    if (!node) return null
-    const before = graphSnapshot()
-    const backup = {}
-    for (const key of Object.keys(patch)) backup[key] = node[key]
-    Object.assign(node, patch)
-    try {
-      const res = await api.updateNode(nodeId, patch)
-      const fresh = res?.data || res
-      if (fresh && typeof fresh === 'object') Object.assign(node, fresh)
-      // 后端在改了标题/操作/截图后会沿连线自动重渲染受影响的路径，
-      // 这里把路径列表刷新一下，让右侧面板的「需重渲染」徽标及时更新
-      if (fresh?.affected_paths?.length) {
-        await actions.loadPaths()
-      }
-      rememberGraphChange(before)
+  createNode(partial = {}) {
+    return editGraph(async () => {
+      const res = await api.createNode(partial)
+      const node = res?.data || res
+      if (node?.id) state.graph.nodes.push(node)
       return node
-    } catch (err) {
-      Object.assign(node, backup)
-      actions.toast('error', `更新节点失败：${err?.message || err}`)
-      throw err
-    }
+    })
   },
 
-  async removeNode(nodeId) {
-    const before = graphSnapshot()
-    const res = await api.deleteNode(nodeId)
-    state.graph.nodes = state.graph.nodes.filter((n) => n.id !== nodeId)
-    state.graph.edges = state.graph.edges.filter(
-      (e) => e.source !== nodeId && e.target !== nodeId,
-    )
-    state.graph.paths.forEach((p) => {
-      if ((p.node_ids || []).includes(nodeId)) {
-        p.node_ids = p.node_ids.filter((id) => id !== nodeId)
-        p.stale = true
+  updateNode(nodeId, patch = {}) {
+    return editGraph(async () => {
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (!node || Object.entries(patch).every(([key, value]) => node[key] === value)) return node
+      try {
+        const res = await api.updateNode(nodeId, patch)
+        const response = res?.data || res
+        const { affected_paths, ...fresh } = response
+        Object.assign(node, fresh)
+        if (affected_paths?.length) await actions.loadPaths()
+        return node
+      } catch (err) {
+        actions.toast('error', `更新节点失败：${err?.message || err}`)
+        throw err
       }
     })
-    if (state.selectedNodeId === nodeId) state.selectedNodeId = ''
-    await actions.loadPaths()
-    rememberGraphChange(before)
-    return res
   },
 
-  /**
-   * 替换某个节点的截图 —— 需求里「局部改版」的入口。
-   * 后端会沿连线找出受影响的路径并自动重新生成拼接长图与文字步骤文档，
-   * 这里把结果同步回本地状态。
-   */
-  async uploadScreenshot(nodeId, file) {
-    const before = graphSnapshot()
-    const res = await api.uploadNodeScreenshot(nodeId, file)
-    const data = res?.data || {}
-    const node = state.graph.nodes.find((n) => n.id === nodeId)
-    if (node && data.node) Object.assign(node, data.node)
-    if (data.affected_paths?.length) {
+  acknowledgeNodeChange(nodeId) {
+    // 知悉提醒不是内容编辑：进入自动保存队列，但不增加撤销/重做记录。
+    return queueGraphWrite(async () => {
+      const res = await api.acknowledgeNodeChange(nodeId)
+      const fresh = res?.data || res
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (node && fresh && typeof fresh === 'object') Object.assign(node, fresh)
+      return fresh
+    })
+  },
+
+  removeNode(nodeId) {
+    return editGraph(async () => {
+      const res = await api.deleteNode(nodeId)
+      state.graph.nodes = state.graph.nodes.filter((n) => n.id !== nodeId)
+      state.graph.edges = state.graph.edges.filter((e) => e.source !== nodeId && e.target !== nodeId)
+      if (state.selectedNodeId === nodeId) state.selectedNodeId = ''
+      if (!state.graph.edges.some((e) => e.id === state.selectedEdgeId)) state.selectedEdgeId = ''
       await actions.loadPaths()
-    }
-    rememberGraphChange(before)
-    return res
+      return res
+    })
+  },
+
+  uploadScreenshot(nodeId, file) {
+    return editGraph(async () => {
+      const res = await api.uploadNodeScreenshot(nodeId, file)
+      const data = res?.data || res
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (node && data.node) Object.assign(node, data.node)
+      if (data.affected_paths?.length) await actions.loadPaths()
+      return res
+    })
+  },
+
+  createNodeVariant(nodeId, variant) {
+    return editGraph(async () => {
+      const res = await api.createNodeVariant(nodeId, variant)
+      const payload = res?.data || res
+      const fresh = payload?.node || payload
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (node && fresh && typeof fresh === 'object') Object.assign(node, fresh)
+      await actions.loadPaths()
+      return fresh
+    })
+  },
+
+  updateNodeVariant(nodeId, variantId, variant) {
+    return editGraph(async () => {
+      const res = await api.updateNodeVariant(nodeId, variantId, variant)
+      const payload = res?.data || res
+      const fresh = payload?.node || payload
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (node && fresh && typeof fresh === 'object') Object.assign(node, fresh)
+      await actions.loadPaths()
+      return fresh
+    })
+  },
+
+  deleteNodeVariant(nodeId, variantId) {
+    return editGraph(async () => {
+      const res = await api.deleteNodeVariant(nodeId, variantId)
+      const payload = res?.data || res
+      const fresh = payload?.node || payload
+      const node = state.graph.nodes.find((n) => n.id === nodeId)
+      if (node && fresh && typeof fresh === 'object') Object.assign(node, fresh)
+      else if (node) node.variants = (node.variants || []).filter((v) => v.id !== variantId)
+      await actions.loadPaths()
+      return fresh
+    })
   },
 
   // ---------------------------------------------------------- 连线
-  async createEdge(edge) {
-    const before = graphSnapshot()
-    const res = await api.createEdge(edge)
-    const created = res?.data || res
-    if (created?.id) state.graph.edges.push(created)
-    rememberGraphChange(before)
-    return created
+  createEdge(edge) {
+    return editGraph(async () => {
+      const res = await api.createEdge(edge)
+      const created = res?.data || res
+      if (created?.id) state.graph.edges.push(created)
+      return created
+    })
   },
 
-  async removeEdge(edgeId) {
-    const before = graphSnapshot()
-    const res = await api.deleteEdge(edgeId)
-    state.graph.edges = state.graph.edges.filter((e) => e.id !== edgeId)
-    if (state.selectedEdgeId === edgeId) state.selectedEdgeId = ''
-    rememberGraphChange(before)
-    return res
+  removeEdge(edgeId) {
+    return editGraph(async () => {
+      const res = await api.deleteEdge(edgeId)
+      state.graph.edges = state.graph.edges.filter((e) => e.id !== edgeId)
+      if (state.selectedEdgeId === edgeId) state.selectedEdgeId = ''
+      return res
+    })
   },
 
   // ---------------------------------------------------------- 路径
@@ -300,30 +387,45 @@ export const actions = {
     return state.paths
   },
 
-  async createPath(path) {
-    const res = await api.createPath(path)
-    const created = res?.data || res
-    await actions.loadPaths()
-    actions.selectPath(created.id)
-    return created
+  createPath(path) {
+    return editGraph(async () => {
+      const res = await api.createPath(path)
+      const created = res?.data || res
+      await actions.loadPaths()
+      actions.selectPath(created.id)
+      return created
+    })
   },
 
-  /** addPath = createPath 的别名，两个叫法都留着。 */
   addPath(path) {
     return actions.createPath(path)
   },
 
-  async updatePath(pathId, patch) {
-    const res = await api.updatePath(pathId, patch)
-    await actions.loadPaths()
-    return res
+  updatePath(pathId, patch) {
+    return editGraph(async () => {
+      const res = await api.updatePath(pathId, patch)
+      if (res.data?.created_edge) state.graph.edges.push(res.data.created_edge)
+      await actions.loadPaths()
+      return res
+    })
   },
 
-  async removePath(pathId) {
-    const res = await api.deletePath(pathId)
-    await actions.loadPaths()
-    if (state.selectedPathId === pathId) state.selectedPathId = ''
-    return res
+  addPathStep(pathId, nodeId) {
+    return editGraph(async () => {
+      const res = await api.addPathStep(pathId, nodeId)
+      if (res.data.created_edge) state.graph.edges.push(res.data.created_edge)
+      await actions.loadPaths()
+      return res
+    })
+  },
+
+  removePath(pathId) {
+    return editGraph(async () => {
+      const res = await api.deletePath(pathId)
+      await actions.loadPaths()
+      if (state.selectedPathId === pathId) state.selectedPathId = ''
+      return res
+    })
   },
 
   async derivePaths(source, target) {

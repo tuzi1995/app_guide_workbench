@@ -20,6 +20,7 @@ import LogicFlow from '@logicflow/core'
 import '@logicflow/core/dist/index.css'
 import { AutoLayout } from '@logicflow/extension'
 import { state, actions } from '../store'
+import { resolveNodeForModel } from '../modelVariants'
 import {
   NODE_TYPE,
   NODE_WIDTH,
@@ -35,9 +36,17 @@ let syncing = false // 防止 store → 画布的回写又触发画布 → store
 let fitTimer = null // 画布尺寸变化后的「适应画布」防抖
 let unbindNativeDrop = null
 const zoomPercent = ref(100)
+const zoomInput = ref('100')
 const searchText = ref('')
 const searchFocused = ref(false)
 const expanded = ref(false)
+// 全图模式看结构，阅读模式以 100% 聚焦当前路径或节点。
+const canvasMode = ref('read')
+const currentModel = computed(() => {
+  const paths = state.paths?.length ? state.paths : (state.graph?.paths || [])
+  return paths.find((path) => path.id === state.selectedPathId)?.product_name || ''
+})
+const nodeForPreview = (node) => resolveNodeForModel(node, currentModel.value)
 
 const matchingNodes = computed(() => {
   const query = searchText.value.trim().toLocaleLowerCase()
@@ -52,6 +61,7 @@ function updateZoomLabel() {
   if (!lf) return
   const { SCALE_X, SCALE_Y } = lf.getTransform()
   zoomPercent.value = Math.round(((SCALE_X + SCALE_Y) / 2) * 100)
+  zoomInput.value = String(zoomPercent.value)
 }
 
 function onWindowKeydown(event) {
@@ -72,7 +82,7 @@ function onWindowKeydown(event) {
 }
 
 /**
- * 画布容器尺寸变了之后要重新适应一次，否则节点会被裁到可视区外。
+ * 画布容器尺寸变了之后按当前模式重排视图，否则节点会被裁到可视区外。
  * LogicFlow 自带 ResizeObserver 只更新了画布宽高，不会重算视图缩放/平移。
  */
 function scheduleFitView() {
@@ -81,7 +91,7 @@ function scheduleFitView() {
   fitTimer = setTimeout(() => {
     fitTimer = null
     try {
-      lf?.fitView(40, 40)
+      applyCanvasMode(canvasMode.value)
     } catch (err) {
       /* 画布还没准备好时忽略 */
     }
@@ -124,7 +134,7 @@ function indexOfNode(id) {
 function renderGraph() {
   if (!lf) return
   syncing = true
-  const nodes = (state.graph?.nodes || []).map(nodeToLf)
+  const nodes = (state.graph?.nodes || []).map((node) => nodeToLf(nodeForPreview(node)))
   const edges = (state.graph?.edges || []).map(edgeToLf)
   lf.render({ nodes, edges })
   syncing = false
@@ -135,7 +145,7 @@ function refreshNodeProps(node) {
   if (!lf) return
   const model = lf.getNodeModelById(node.id)
   if (!model) return
-  const props = buildNodeProperties(node, indexOfNode(node.id))
+  const props = buildNodeProperties(nodeForPreview(node), indexOfNode(node.id))
   delete props.width
   delete props.height
   lf.setProperties(node.id, props)
@@ -250,7 +260,7 @@ function bindNativeDrop(container) {
     if (!container.contains(event.relatedTarget)) container.classList.remove('is-drop-target')
   }
 
-  const onDrop = (event) => {
+  const onDrop = async (event) => {
     event.preventDefault()
     event.stopPropagation()
     container.classList.remove('is-drop-target')
@@ -272,14 +282,20 @@ function bindNativeDrop(container) {
     const point = lf.getPointByClient(event.clientX, event.clientY)
     const x = point?.canvasOverlayPosition?.x ?? 200
     const y = point?.canvasOverlayPosition?.y ?? 200
-    actions.createNode({
-      title: payload.title || '新步骤',
-      action: payload.action || '',
-      screenshot: payload.filename || '',
-      x: Math.round(x),
-      y: Math.round(y),
-    })
-    actions.toast('success', '已新建节点')
+    try {
+      const created = await actions.createNode({
+        title: payload.title || '新步骤',
+        action: payload.action || '',
+        screenshot: payload.filename || '',
+        x: Math.round(x),
+        y: Math.round(y),
+      })
+      if (!created?.id) throw new Error('后端没有返回新节点')
+      actions.selectNode(created.id)
+      actions.toast('success', '已新建节点')
+    } catch (err) {
+      actions.toast('error', `拖入素材失败：${err?.message || err}`)
+    }
   }
 
   container.addEventListener('dragenter', onDragOver, true)
@@ -341,11 +357,10 @@ onMounted(async () => {
 
   lf.setDefaultEdgeType('line')
 
-  // 首次渲染后把节点缩放到可视区内
+  // 默认进入阅读模式，保证截图和文字可读；需要纵览时再切到全图。
   await nextTick()
   try {
-    lf.fitView(40, 40)
-    updateZoomLabel()
+    applyCanvasMode('read')
   } catch (err) {
     /* 画布还没量到尺寸时忽略 */
   }
@@ -368,9 +383,9 @@ onBeforeUnmount(() => {
 // store 里的节点变化 → 同步到画布
 watch(
   () =>
-    (state.graph?.nodes || [])
-      .map((n) => `${n.id}:${n.screenshot}:${n.title}:${n.action}:${n.changed}`)
-      .join('|'),
+    `${currentModel.value}|${(state.graph?.nodes || [])
+      .map((n) => `${n.id}:${n.screenshot}:${n.title}:${n.action}:${n.changed}:${JSON.stringify(n.variants || [])}`)
+      .join('|')}`,
   () => {
     if (!lf) return
     const ids = new Set((state.graph?.nodes || []).map((n) => n.id))
@@ -382,7 +397,7 @@ watch(
       const exists = lf.getNodeModelById(node.id)
       if (!exists) {
         const index = (state.graph?.nodes || []).findIndex((n) => n.id === node.id)
-        lf.addNode(nodeToLf(node, index))
+        lf.addNode(nodeToLf(nodeForPreview(node), index))
       } else {
         refreshNodeProps(node)
       }
@@ -426,10 +441,6 @@ watch(
 /* 工具栏动作                                                          */
 /* ------------------------------------------------------------------ */
 
-function onSave() {
-  actions.saveGraph()
-}
-
 async function onUndo() {
   if (await actions.undoGraph()) renderGraph()
 }
@@ -449,6 +460,29 @@ async function onDeleteSelectedEdge() {
   }
 }
 
+function preferredReadNodeId() {
+  const nodes = state.graph?.nodes || []
+  const selected = nodes.find((node) => node.id === state.selectedNodeId)
+  if (selected) return selected.id
+  const selectedPath = (state.graph?.paths || []).find((path) => path.id === state.selectedPathId)
+  const pathNodeId = selectedPath?.node_ids?.find((id) => nodes.some((node) => node.id === id))
+  return pathNodeId || nodes[0]?.id || ''
+}
+
+function applyCanvasMode(mode, nodeId = '') {
+  if (!lf) return
+  canvasMode.value = mode === 'overview' ? 'overview' : 'read'
+  if (canvasMode.value === 'overview') {
+    lf.fitView(40, 40)
+  } else {
+    // LogicFlow 的数值缩放是绝对比例，不是相对当前比例做乘法。
+    lf.zoom(1)
+    const targetId = nodeId || preferredReadNodeId()
+    if (targetId && lf.getNodeModelById(targetId)) lf.focusOn(targetId)
+  }
+  updateZoomLabel()
+}
+
 function onAutoLayout() {
   if (!lf) return
   try {
@@ -456,40 +490,53 @@ function onAutoLayout() {
     new AutoLayout({ lf })
     lf.layout()
     // 布局后把新坐标写回 store
-    for (const el of lf.getGraphData().nodes) {
+    const positions = new Map(lf.getGraphData().nodes.map((el) => {
       const model = lf.getNodeModelById(el.id)
-      if (!model) continue
-      actions.updateNode(el.id, { x: Math.round(model.x), y: Math.round(model.y) })
-    }
+      return [el.id, { x: Math.round(model.x), y: Math.round(model.y) }]
+    }).filter(([id]) => state.graph.nodes.some((node) => node.id === id)))
+    actions.updateNodePositions(positions)
     // AutoLayout moves node models directly; in this LogicFlow version the
     // existing edge endpoint geometry can remain at the old coordinates.
     // Rebuild from the just-updated store positions so arrows reattach to nodes.
     renderGraph()
-    lf.fitView(40, 40)
-    updateZoomLabel()
+    applyCanvasMode(canvasMode.value)
     actions.toast('success', '已自动排列节点')
   } catch (err) {
     actions.toast('error', `自动布局失败：${err?.message || err}`)
   }
 }
 
-function onFitView() {
-  lf?.fitView()
+function setZoom(percent) {
+  if (!lf) return
+  const target = Math.min(1600, Math.max(20, Math.round(percent)))
+  const width = lf.graphModel?.width || 1
+  const height = lf.graphModel?.height || 1
+  lf.zoom(target / 100, [width / 2, height / 2])
   updateZoomLabel()
 }
 
 function onZoomIn() {
-  lf?.zoom(1.15)
+  setZoom(zoomPercent.value + 15)
 }
 
 function onZoomOut() {
-  lf?.zoom(0.87)
+  setZoom(zoomPercent.value - 15)
+}
+
+function applyZoomInput() {
+  const text = zoomInput.value.trim()
+  const requested = Number(text)
+  if (!text || !Number.isFinite(requested)) {
+    zoomInput.value = String(zoomPercent.value)
+    return
+  }
+  setZoom(requested)
 }
 
 function focusNode(node) {
   if (!lf || !node) return
   actions.selectNode(node.id)
-  lf.focusOn(node.id)
+  applyCanvasMode('read', node.id)
   searchText.value = node.title || ''
   searchFocused.value = false
 }
@@ -505,13 +552,30 @@ defineExpose({ lf })
 </script>
 
 <template>
-  <div class="flow-editor" :class="{ 'is-expanded': expanded }">
+  <div
+    class="flow-editor"
+    :class="[`is-${canvasMode}`, { 'is-expanded': expanded, 'is-compact': zoomPercent < 60 }]"
+  >
     <div class="fe-toolbar">
-      <button class="btn btn-primary" type="button" :disabled="state.saving" @click="onSave">
-        {{ state.saving ? '保存中…' : '保存画布' }}
-      </button>
       <button class="btn" type="button" @click="onAutoLayout">自动布局</button>
-      <button class="btn" type="button" @click="onFitView">适应画布</button>
+      <div class="fe-view-modes" role="group" aria-label="画布视图模式">
+        <button
+          class="btn fe-view-mode"
+          :class="{ 'is-active': canvasMode === 'overview' }"
+          type="button"
+          :aria-pressed="canvasMode === 'overview'"
+          title="缩放至全图可见，聚焦路径结构"
+          @click="applyCanvasMode('overview')"
+        >全图</button>
+        <button
+          class="btn fe-view-mode"
+          :class="{ 'is-active': canvasMode === 'read' }"
+          type="button"
+          :aria-pressed="canvasMode === 'read'"
+          title="以 100% 查看当前节点，聚焦截图和文字"
+          @click="applyCanvasMode('read')"
+        >阅读</button>
+      </div>
       <button
         class="btn"
         type="button"
@@ -535,7 +599,21 @@ defineExpose({ lf })
       >删除连线</button>
       <div class="fe-zoom" aria-label="画布缩放">
         <button class="btn fe-zoom-btn" type="button" aria-label="缩小画布" title="缩小画布" @click="onZoomOut">−</button>
-        <span class="fe-zoom-value">{{ zoomPercent }}%</span>
+        <label class="fe-zoom-input-wrap" aria-label="画布缩放比例">
+          <input
+            v-model="zoomInput"
+            class="fe-zoom-input"
+            type="number"
+            min="20"
+            max="1600"
+            step="1"
+            aria-label="画布缩放百分比"
+            title="输入 20 到 1600 之间的缩放百分比，按回车或离开输入框生效"
+            @keydown.enter.prevent="applyZoomInput"
+            @blur="applyZoomInput"
+          />
+          <span>%</span>
+        </label>
         <button class="btn fe-zoom-btn" type="button" aria-label="放大画布" title="放大画布" @click="onZoomIn">+</button>
       </div>
       <div class="fe-search-wrap">
@@ -555,7 +633,8 @@ defineExpose({ lf })
             :key="node.id"
             class="fe-search-result"
             type="button"
-            @mousedown.prevent="focusNode(node)"
+            @mousedown.prevent
+            @click="focusNode(node)"
           >
             <strong>{{ node.title || '未命名节点' }}</strong>
             <span>{{ node.action || node.screenshot || '暂无说明' }}</span>
@@ -602,6 +681,36 @@ defineExpose({ lf })
   white-space: nowrap;
 }
 
+.fe-view-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: #f0f2f5;
+}
+
+.fe-view-mode {
+  height: 28px;
+  padding: 4px 10px;
+  border-color: transparent;
+  background: transparent;
+  color: #687384;
+  font-size: 12px;
+}
+
+.fe-view-mode:hover:not(:disabled) {
+  border-color: transparent;
+  background: #fff;
+}
+
+.fe-view-mode.is-active {
+  border-color: transparent;
+  background: #fff;
+  color: #2b6cff;
+  box-shadow: 0 1px 3px rgba(31, 36, 48, 0.12);
+}
+
 .fe-zoom {
   display: inline-flex;
   align-items: center;
@@ -620,12 +729,30 @@ defineExpose({ lf })
   line-height: 1;
 }
 
-.fe-zoom-value {
-  min-width: 48px;
+.fe-zoom-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   color: #596273;
   font-size: 12px;
-  text-align: center;
+}
+
+.fe-zoom-input {
+  width: 42px;
+  border: 0;
+  outline: 0;
+  padding: 5px 0 5px 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.fe-zoom-input::-webkit-inner-spin-button,
+.fe-zoom-input::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
 }
 
 .fe-search-wrap {

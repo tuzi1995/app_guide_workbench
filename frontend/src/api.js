@@ -62,10 +62,12 @@ export const api = {
     await Promise.all([...pendingWrites])
     return request('/api/graph', { method: 'PUT', body: {} })
   },
-  restoreGraph: (graph) => request('/api/graph', { method: 'PUT', body: graph }),
+  restoreGraph: (changes) => request('/api/graph/history', { method: 'PATCH', body: changes }),
 
   createNode: (node) => request('/api/nodes', { method: 'POST', body: node }),
   updateNode: (id, patch) => request(`/api/nodes/${id}`, { method: 'PATCH', body: patch }),
+  acknowledgeNodeChange: (id) => request(`/api/nodes/${id}/change-ack`, { method: 'POST', body: {} }),
+  updateNodePositions: (nodes) => request('/api/nodes/positions', { method: 'PATCH', body: { nodes } }),
   deleteNode: (id) => request(`/api/nodes/${id}`, { method: 'DELETE' }),
 
   createEdge: (edge) => request('/api/edges', { method: 'POST', body: edge }),
@@ -74,6 +76,7 @@ export const api = {
   listPaths: () => request('/api/paths'),
   createPath: (path) => request('/api/paths', { method: 'POST', body: path }),
   updatePath: (id, patch) => request(`/api/paths/${id}`, { method: 'PATCH', body: patch }),
+  addPathStep: (id, nodeId) => request(`/api/paths/${id}/steps`, { method: 'POST', body: { node_id: nodeId } }),
   deletePath: (id) => request(`/api/paths/${id}`, { method: 'DELETE' }),
   derivePaths: (source, target) =>
     request('/api/paths/derive', { method: 'POST', body: { source, target } }),
@@ -84,6 +87,9 @@ export const api = {
     fd.append('file', file)
     return request(`/api/nodes/${nodeId}/screenshot`, { method: 'POST', body: fd })
   },
+  createNodeVariant: (nodeId, data) => request(`/api/nodes/${nodeId}/variants`, { method: 'POST', body: data }),
+  updateNodeVariant: (nodeId, variantId, data) => request(`/api/nodes/${nodeId}/variants/${variantId}`, { method: 'PATCH', body: data }),
+  deleteNodeVariant: (nodeId, variantId) => request(`/api/nodes/${nodeId}/variants/${variantId}`, { method: 'DELETE' }),
 
   uploadMedia: (file) => {
     const fd = new FormData()

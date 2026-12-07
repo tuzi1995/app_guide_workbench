@@ -25,7 +25,7 @@ test('列出断链、缺截图、缺说明、失效标注和未加入路径的�
     paths: [{ id: 'p1', title: '打开设置', node_ids: ['n1', 'n2'], annotation_invalidated_nodes: ['n2'] }],
   })
   assert.deepEqual(issues.map((issue) => issue.code), [
-    'missing-screenshot', 'missing-action', 'missing-edge', 'stale-annotation',
+    'missing-screenshot', 'missing-action', 'stale-annotation', 'missing-edge',
     'unused-node',
   ])
 })

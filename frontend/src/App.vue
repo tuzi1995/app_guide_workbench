@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { state, actions } from './store'
 import FlowEditor from './components/FlowEditor.vue'
 import MaterialPool from './components/MaterialPool.vue'
@@ -7,6 +7,13 @@ import NodeInspector from './components/NodeInspector.vue'
 import PathPanel from './components/PathPanel.vue'
 
 const activeRightPanel = ref('paths')
+const saveStatusText = computed(() => {
+  const phase = state.saving ? 'saving' : state.saveStatus.phase
+  if (phase === 'saving') return '正在自动保存…'
+  if (phase === 'error') return '自动保存失败'
+  if (phase === 'saved') return '已自动保存'
+  return '更改自动保存'
+})
 
 onMounted(() => {
   actions.init()
@@ -32,15 +39,18 @@ watch(
         <span class="tb-hub" :class="state.hub.loggedIn ? 'is-ok' : 'is-off'">
           知识库：{{ state.hub.loggedIn ? '已连接' : '未连接' }}
         </span>
-        <button class="btn" type="button" @click="actions.checkHub()">检查连接</button>
-        <button
-          class="btn btn-primary"
-          type="button"
-          :disabled="state.saving"
-          @click="actions.saveGraph()"
+        <span
+          class="tb-save"
+          :class="`is-${state.saving ? 'saving' : state.saveStatus.phase}`"
+          :title="state.saveStatus.message"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
         >
-          {{ state.saving ? '保存中…' : '保存画布' }}
-        </button>
+          <span class="tb-save-dot" aria-hidden="true"></span>
+          {{ saveStatusText }}
+        </span>
+        <button class="btn" type="button" @click="actions.checkHub()">检查连接</button>
       </div>
     </header>
 
@@ -166,6 +176,29 @@ watch(
   background: #fdeeee;
   color: #c0392b;
 }
+
+.tb-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #687384;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.tb-save-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9aa1ab;
+}
+
+.tb-save.is-saving { color: #2b6cff; }
+.tb-save.is-saving .tb-save-dot { background: #2b6cff; }
+.tb-save.is-saved { color: #1a7f43; }
+.tb-save.is-saved .tb-save-dot { background: #1a9b52; }
+.tb-save.is-error { color: #c0392b; }
+.tb-save.is-error .tb-save-dot { background: #e5484d; }
 
 /* ---------------- 三栏 ---------------- */
 /* 左右两栏固定宽度，中间画布吃掉全部剩余空间，整块铺满窗口 */

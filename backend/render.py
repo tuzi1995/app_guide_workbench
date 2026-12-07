@@ -21,6 +21,7 @@ import graph as graph_mod
 import imaging
 import storage
 from kb_client import HubError, get_client
+from modeling import client_path, model_dir_key, output_state, path_model, resolve_node_for_model
 
 
 class RenderError(RuntimeError):
@@ -31,8 +32,14 @@ def _node_map(graph: dict) -> dict[str, dict]:
     return {n.get("id"): n for n in graph.get("nodes", [])}
 
 
-def export_dir(path_id: str, version: int) -> Path:
-    return config.EXPORT_DIR / path_id / str(version)
+def export_dir(path_id: str, version: int, model: str = "") -> Path:
+    parts = [path_id, model_dir_key(model)] if model else [path_id]
+    return config.EXPORT_DIR.joinpath(*parts) / str(version)
+
+
+def export_url(path_id: str, version: int, model: str = "") -> str:
+    parts = [path_id, model_dir_key(model)] if model else [path_id]
+    return "/media/exports/" + "/".join([*parts, str(version)])
 
 
 def resolve_steps(graph: dict, path: dict) -> list[dict]:
@@ -42,11 +49,14 @@ def resolve_steps(graph: dict, path: dict) -> list[dict]:
     只读取现有图片文件，不复制、不改名 —— 所以其它节点天然保持原样。
     """
     nodes = _node_map(graph)
+    model = path_model(path)
+    state = output_state(path)
     steps: list[dict] = []
     for i, nid in enumerate(path.get("node_ids") or [], start=1):
-        node = nodes.get(nid)
-        if not node:
+        raw_node = nodes.get(nid)
+        if not raw_node:
             raise RenderError(f"路径里的第 {i} 个节点（{nid}）在画布上找不到，可能已被删除")
+        node = resolve_node_for_model(raw_node, model)
         shot = node.get("screenshot") or ""
         abs_path = None
         image_url = ""
@@ -70,7 +80,7 @@ def resolve_steps(graph: dict, path: dict) -> list[dict]:
             "image_url": image_url,
             "changed": bool(node.get("changed")),
             "version": node.get("screenshot_version", 1),
-            "annotations": (path.get("annotations") or {}).get(nid, []),
+            "annotations": (state.get("annotations") or {}).get(nid, []),
         })
     return steps
 
@@ -89,13 +99,15 @@ def render_path(graph: dict, path: dict, *, changed_step: int | None = None,
     if not steps:
         raise RenderError("路径里没有节点，无法生成步骤文档")
 
-    version = int(path.get("render_version") or 0) + 1
-    out_dir = export_dir(path.get("id", "path"), version)
+    model = path_model(path)
+    state = output_state(path, create=True)
+    version = int(state.get("render_version") or 0) + 1
+    out_dir = export_dir(path.get("id", "path"), version, model)
 
     # 长图
     img = imaging.build_long_image(steps)
     long_path = imaging.save_long_image(img, out_dir / "long.png")
-    long_rel = f"/media/exports/{path.get('id', 'path')}/{version}/long.png"
+    long_rel = f"{export_url(path.get('id', 'path'), version, model)}/long.png"
 
     # Markdown
     generated_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
@@ -107,13 +119,13 @@ def render_path(graph: dict, path: dict, *, changed_step: int | None = None,
 
     # 清理旧版本，只保留最近 3 版（避免磁盘无限增长）
     _cleanup_old_versions(path.get("id", "path"), keep=3, current=version,
-                          protected=_published_versions(path))
+                          protected=_published_versions(path), model=model)
 
-    path["render_version"] = version
-    path["stale"] = False
-    path["long_image_url"] = long_rel
-    path["long_image_path"] = str(long_path)
-    path["rendered_at"] = storage.now_iso()
+    state["render_version"] = version
+    state["stale"] = False
+    state["long_image_url"] = long_rel
+    state["long_image_path"] = str(long_path)
+    state["rendered_at"] = storage.now_iso()
 
     return {
         "long_image_url": long_rel,
@@ -130,12 +142,15 @@ def render_path(graph: dict, path: dict, *, changed_step: int | None = None,
 
 def read_export(graph: dict, path: dict) -> dict:
     """只读取已生成的文件；刷新页面、切换路径都不会改变版本或触发清理。"""
-    version = int(path.get("render_version") or 0)
-    directory = export_dir(path["id"], version)
+    model = path_model(path)
+    state = output_state(path)
+    version = int(state.get("render_version") or 0)
+    directory = export_dir(path["id"], version, model)
     if not version or not (directory / "long.png").is_file() or not (directory / "steps.md").is_file():
         raise RenderError("还没有可查看的生成结果，请先生成长图与文档")
-    long_rel = f"/media/exports/{path['id']}/{version}/long.png"
+    long_rel = f"{export_url(path['id'], version, model)}/long.png"
     return {
+        "model": model,
         "version": version,
         "long_image_url": long_rel,
         "long_image_abs_url": storage.media_abs_url(long_rel),
@@ -145,8 +160,12 @@ def read_export(graph: dict, path: dict) -> dict:
 
 
 def _published_versions(path: dict) -> set[int]:
-    urls = path.get("kb_managed_image_urls") or (path.get("kb_published_result") or {}).get("image_urls") or []
+    model = path_model(path)
+    state = output_state(path)
+    urls = state.get("kb_managed_image_urls") or (state.get("kb_published_result") or {}).get("image_urls") or []
     prefix = f"/media/exports/{path.get('id')}/"
+    if model:
+        prefix += model_dir_key(model) + "/"
     versions = set()
     for url in urls:
         url_path = urlsplit(str(url)).path
@@ -158,8 +177,10 @@ def _published_versions(path: dict) -> set[int]:
 
 
 def _cleanup_old_versions(path_id: str, keep: int = 3, current: int = 1,
-                          protected: set[int] | None = None) -> None:
+                          protected: set[int] | None = None, model: str = "") -> None:
     base = config.EXPORT_DIR / path_id
+    if model:
+        base = base / model_dir_key(model)
     if not base.exists():
         return
     versions = []
@@ -173,27 +194,11 @@ def _cleanup_old_versions(path_id: str, keep: int = 3, current: int = 1,
 
 
 def path_state(graph: dict, path: dict) -> dict:
-    """路径的展示状态：是否需要重渲染、是否已入库。"""
-    return {
-        "id": path.get("id"),
-        "title": path.get("title"),
-        "description": path.get("description"),
-        "node_ids": list(path.get("node_ids") or []),
-        "step_count": len(path.get("node_ids") or []),
-        "annotations": path.get("annotations") or {},
-        "annotation_invalidated_nodes": list(path.get("annotation_invalidated_nodes") or []),
-        "question": path.get("question", ""),
-        "product_category_name": path.get("product_category_name", ""),
-        "product_name": path.get("product_name", ""),
-        "kb_wiki_id": path.get("kb_wiki_id") or path.get("id"),
-        "stale": bool(path.get("stale")),
-        "render_version": path.get("render_version", 0),
-        "rendered_at": path.get("rendered_at"),
-        "long_image_url": path.get("long_image_url", ""),
-        "kb_published_at": path.get("kb_published_at"),
-        "kb_published_version": path.get("kb_published_version") or max(_published_versions(path), default=0),
-        "kb_published_result": path.get("kb_published_result"),
-    }
+    """完整原始路径 + 派生当前型号输出，供前端编辑与历史快照使用。"""
+    view = client_path(path)
+    view["step_count"] = len(path.get("node_ids") or [])
+    view["question"] = path.get("question", "")
+    return view
 
 
 def _guide_markers(wiki_id: str) -> tuple[str, str]:
@@ -299,9 +304,19 @@ def publish_path(graph: dict, path: dict, render_result: dict | None = None) -> 
     - 除该键外，payload 只含 answer 与 image_urls，绝不覆盖问题、型号等字段。
     - answer 只替换本路径的标记区块；image_urls 只维护本路径的拼接长图。
     """
-    wiki_id = path.get("kb_wiki_id") or path.get("id") or path.get("title")
+    model = path_model(path)
+    state = output_state(path, create=True)
+    # KB helpers historically read top-level fields. Give them a view of the
+    # active model, then persist publish results back to that model only.
+    active = dict(path)
+    active.update(state)
+    wiki_id = active.get("kb_wiki_id") or ("" if model else path.get("id") or path.get("title"))
     if not wiki_id:
-        raise RenderError("这条路径还没有知识库 ID，无法入库")
+        raise RenderError("请先在路径属性中填写当前型号对应的知识库条目 ID")
+    active["kb_wiki_id"] = wiki_id
+    active["kb_question"] = active.get("kb_question") or active.get("title") or ""
+    state["kb_wiki_id"] = wiki_id
+    state["kb_question"] = active["kb_question"]
 
     if render_result is None:
         render_result = render_path(graph, path)
@@ -318,9 +333,9 @@ def publish_path(graph: dict, path: dict, render_result: dict | None = None) -> 
     if not isinstance(existing, dict):
         raise RenderError("知识库条目读取格式异常，为避免覆盖原答案，已停止推送")
 
-    block = build_kb_answer_block(path, render_result)
-    answer = merge_kb_answer(existing.get("answer"), block, path)
-    image_urls = merge_kb_image_urls(existing.get("image_urls"), long_abs, path)
+    block = build_kb_answer_block(active, render_result)
+    answer = merge_kb_answer(existing.get("answer"), block, active)
+    image_urls = merge_kb_image_urls(existing.get("image_urls"), long_abs, active)
     payload = {
         "question_wiki_id": wiki_id,
         "answer": answer,
@@ -328,17 +343,18 @@ def publish_path(graph: dict, path: dict, render_result: dict | None = None) -> 
     }
     result = client.upsert_item(payload)
 
-    path["kb_published_at"] = storage.now_iso()
-    path["kb_published_version"] = render_result.get("version")
-    path["kb_managed_image_urls"] = [long_abs]
-    path["kb_published_result"] = {
+    state["kb_published_at"] = storage.now_iso()
+    state["kb_published_version"] = render_result.get("version")
+    state["kb_managed_image_urls"] = [long_abs]
+    state["kb_published_result"] = {
         "success": True,
+        "model": model,
         "question_wiki_id": wiki_id,
         "updated_fields": ["answer", "image_urls"],
         "image_urls": image_urls,
         "message": _extract_message(result),
     }
-    return path["kb_published_result"]
+    return state["kb_published_result"]
 
 
 def _extract_message(result: Any) -> str:

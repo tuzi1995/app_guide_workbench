@@ -23,6 +23,14 @@ import imaging
 import render as render_mod
 import storage
 from kb_client import HubError, get_client
+from modeling import (
+    client_path,
+    configured_models,
+    mark_models_stale,
+    normalize_model_ids,
+    output_state,
+    path_model,
+)
 
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}}, expose_headers=["*"])
@@ -68,6 +76,16 @@ def project_id() -> str:
     return pid or config.DEFAULT_PROJECT_ID
 
 
+def _mark_path_outputs_stale(path: dict) -> None:
+    """Shared path edits affect the default and every configured model."""
+    path["stale"] = True
+    states = path.get("model_states") or {}
+    if isinstance(states, dict):
+        for state in states.values():
+            if isinstance(state, dict):
+                state["stale"] = True
+
+
 # ================================================================ 健康检查
 
 @app.get("/api/health")
@@ -86,7 +104,66 @@ def api_health():
 @app.get("/api/graph")
 def api_get_graph():
     graph = storage.load_graph(project_id())
+    graph["paths"] = [client_path(path) for path in graph.get("paths", [])]
     return ok(graph)
+
+
+@app.patch("/api/graph/history")
+def api_patch_graph_history():
+    """原子应用一组画布编辑，供撤销/重做使用，同时保留路径发布元数据。"""
+    payload = request.get_json(silent=True) or {}
+    graph = storage.load_graph(project_id())
+    nodes = {item.get("id"): item for item in graph.get("nodes", [])}
+    edges = {item.get("id"): item for item in graph.get("edges", [])}
+    paths = {item.get("id"): item for item in graph.get("paths", [])}
+    targets = {"nodes": nodes, "edges": edges, "paths": paths}
+    replacements = {}
+    for kind, edits in payload.items():
+        if kind not in targets or not isinstance(edits, list):
+            return fail("历史记录格式无效")
+        items = list(targets[kind].values())
+        for edit in edits:
+            if not isinstance(edit, dict) or not edit.get("id"):
+                return fail("历史记录包含无效项目")
+            item_id = edit["id"]
+            current = targets[kind].get(item_id)
+            expected = edit.get("from")
+            replacement = edit.get("to")
+            if kind == "paths":
+                current = dict(current) if current else None
+                expected = dict(expected) if expected else None
+            if current != expected:
+                return fail("画布已被其他操作修改，撤销已取消，请刷新后重试", 409)
+            if replacement is not None and replacement.get("id") != item_id:
+                return fail("历史记录项目 ID 不匹配")
+            items = [item for item in items if item.get("id") != item_id]
+            if replacement is not None:
+                if kind == "paths" and item_id in targets[kind]:
+                    replacement = {**targets[kind][item_id], **replacement}
+                items.insert(max(0, min(int(edit.get("index", len(items))), len(items))), replacement)
+        replacements[kind] = items
+    candidate = {**graph, **replacements}
+    changed_content_nodes = set()
+    for edit in payload.get("nodes", []):
+        before, after = edit.get("from") or {}, edit.get("to") or {}
+        if any(before.get(field) != after.get(field) for field in ("title", "action", "screenshot", "variants")):
+            changed_content_nodes.add(edit["id"])
+    changed_path_ids = set()
+    for edit in payload.get("paths", []):
+        before, after = edit.get("from") or {}, edit.get("to") or {}
+        if (before.get("node_ids") != after.get("node_ids")
+                or before.get("annotations") != after.get("annotations")
+                or before.get("model_states") != after.get("model_states")):
+            changed_path_ids.add(edit["id"])
+    for path in candidate.get("paths", []):
+        if path.get("id") in changed_path_ids or changed_content_nodes.intersection(path.get("node_ids") or []):
+            _mark_path_outputs_stale(path)
+    problems = graph_mod.validate_graph(candidate)
+    if problems:
+        return fail("撤销将造成不完整路径，操作已取消，请检查路径后重试", 409)
+    storage.save_graph(candidate, project_id())
+    items = [render_mod.path_state(candidate, path) for path in candidate.get("paths", [])]
+    return ok({"graph": {**candidate, "paths": items}, "paths": items}, "画布操作已恢复")
 
 
 @app.put("/api/graph")
@@ -188,8 +265,9 @@ def api_update_node(node_id: str):
     if doc_changed:
         # 文字/截图变了 → 沿连线找出用到这个节点的路径，重新生成长图与文档
         for path in render_mod.affected_paths(graph, node_id):
+            _mark_path_outputs_stale(path)
             entry = {"id": path.get("id"), "title": path.get("title"),
-                     "rendered": False, "message": ""}
+                     "model": path_model(path), "rendered": False, "message": ""}
             try:
                 result = render_mod.render_path(graph, path)
                 entry.update({
@@ -199,12 +277,193 @@ def api_update_node(node_id: str):
                     "message": "已自动重新生成拼接长图和文字步骤文档",
                 })
             except render_mod.RenderError as exc:
-                path["stale"] = True
+                _mark_path_outputs_stale(path)
                 entry["message"] = str(exc)
             affected.append(entry)
 
     storage.save_graph(graph, project_id())
     return ok({**node, "affected_paths": affected}, "节点已更新")
+
+
+@app.post("/api/nodes/<node_id>/change-ack")
+def api_acknowledge_node_change(node_id: str):
+    """确认已知悉改版：只清除提醒，不撤销截图、历史版本或路径内容。"""
+    graph = storage.load_graph(project_id())
+    node = _find_node(graph, node_id)
+    if not node:
+        return fail(f"找不到节点 {node_id}", 404)
+
+    had_marker = bool(node.get("changed")) or bool(node.get("diff_ratio"))
+    node["changed"] = False
+    node["diff_ratio"] = 0.0
+    if had_marker:
+        storage.save_graph(graph, project_id())
+    message = "已确认知悉，改版标记已清除" if had_marker else "当前没有待确认的改版标记"
+    return ok(node, message)
+
+
+def _build_variant(node: dict, payload: dict, existing: dict | None = None) -> tuple[dict, bool]:
+    """Validate one variant without mutating the stored node on failure."""
+    variant = dict(existing or {})
+    models = normalize_model_ids(payload.get("model_ids", variant.get("model_ids")))
+    for other in node.get("variants") or []:
+        if existing and other.get("id") == existing.get("id"):
+            continue
+        overlap = sorted(set(models).intersection(other.get("model_ids") or []))
+        if overlap:
+            raise ValueError(f"型号 {', '.join(overlap)} 已属于另一组差异，请先调整原配置")
+    variant["model_ids"] = models
+    for field in ("action", "description"):
+        if field not in payload:
+            continue
+        value = payload[field]
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{field} 必须是文字或 null")
+        variant[field] = value
+
+    screenshot_changed = False
+    if "screenshot" in payload:
+        filename = payload["screenshot"]
+        if filename is not None and not isinstance(filename, str):
+            raise ValueError("screenshot 必须是素材文件名或 null")
+        previous = variant.get("screenshot") or ""
+        if filename is None or filename == "":
+            screenshot_changed = bool(previous)
+            variant["screenshot"] = None
+            for field in ("screenshot_prev", "screenshot_version", "changed", "diff_ratio"):
+                variant.pop(field, None)
+        elif filename != previous:
+            try:
+                image = storage.media_path(filename).read_bytes()
+            except (ValueError, OSError) as exc:
+                raise ValueError("选中的型号截图不存在，请刷新素材池后重试") from exc
+            old_bytes = b""
+            if previous:
+                try:
+                    old_bytes = storage.media_path(previous).read_bytes()
+                except (ValueError, OSError):
+                    old_bytes = b""
+            ratio = imaging.diff_ratio(old_bytes, image) if old_bytes else None
+            variant["screenshot"] = filename
+            variant["screenshot_prev"] = previous
+            variant["screenshot_version"] = int(variant.get("screenshot_version") or 1) + 1
+            variant["changed"] = imaging.is_changed(ratio) if ratio is not None else False
+            variant["diff_ratio"] = round(ratio, 4) if ratio is not None else 0.0
+            screenshot_changed = True
+    return variant, screenshot_changed
+
+
+def _sync_variant_paths(graph: dict, node: dict, old_models: set[str], new_models: set[str],
+                        screenshot_changed: bool) -> list[dict]:
+    """Refresh active matching outputs and invalidate configured background models."""
+    affected = []
+    touched_models = set(old_models) | set(new_models)
+    for path in render_mod.affected_paths(graph, node["id"]):
+        current = path_model(path)
+        state = output_state(path, create=bool(current and current in touched_models))
+        mark_models_stale(path, touched_models, node["id"] if screenshot_changed else "")
+        if current in touched_models:
+            state["stale"] = True
+            if screenshot_changed:
+                annotations = state.setdefault("annotations", {})
+                annotations.pop(node["id"], None)
+                invalid = state.setdefault("annotation_invalidated_nodes", [])
+                if node["id"] not in invalid:
+                    invalid.append(node["id"])
+        entry = {"id": path.get("id"), "title": path.get("title"), "model": current,
+                 "rendered": False, "stale": state.get("stale", True),
+                 "long_image_url": state.get("long_image_url", ""), "message": ""}
+        # Do not surprise-create a first render. Existing output for the active
+        # matching model can be refreshed immediately; other models become stale.
+        if current in new_models and int(state.get("render_version") or 0) > 0:
+            try:
+                result = render_mod.render_path(graph, path, changed_step=_changed_step_index(path, node["id"]))
+                entry.update({"rendered": True, "stale": False,
+                              "long_image_url": result["long_image_url"],
+                              "version": result["version"],
+                              "message": "已按当前型号重新生成"})
+            except render_mod.RenderError as exc:
+                entry["message"] = str(exc)
+        elif current in touched_models:
+            entry["message"] = "内容已变化，请重新生成当前型号"
+        affected.append(entry)
+    return affected
+
+
+@app.post("/api/nodes/<node_id>/variants")
+def api_create_node_variant(node_id: str):
+    graph = storage.load_graph(project_id())
+    node = _find_node(graph, node_id)
+    if not node:
+        return fail(f"找不到节点 {node_id}", 404)
+    try:
+        variant, screenshot_changed = _build_variant(node, request.get_json(silent=True) or {})
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    variant["id"] = graph_mod.next_id((v.get("id") for v in node.get("variants") or []), "v")
+    node.setdefault("variants", []).append(variant)
+    affected = _sync_variant_paths(graph, node, set(), set(variant["model_ids"]), screenshot_changed)
+    storage.save_graph(graph, project_id())
+    return ok({"node": node, "variant": variant, "affected_paths": affected}, "型号差异已创建")
+
+
+@app.patch("/api/nodes/<node_id>/variants/<variant_id>")
+def api_update_node_variant(node_id: str, variant_id: str):
+    graph = storage.load_graph(project_id())
+    node = _find_node(graph, node_id)
+    if not node:
+        return fail(f"找不到节点 {node_id}", 404)
+    existing = next((v for v in node.get("variants") or [] if v.get("id") == variant_id), None)
+    if not existing:
+        return fail("这组型号差异已不存在，请刷新后重试", 404)
+    try:
+        variant, screenshot_changed = _build_variant(node, request.get_json(silent=True) or {}, existing)
+    except ValueError as exc:
+        return fail(str(exc), 400)
+    old_models = set(existing.get("model_ids") or [])
+    node["variants"] = [variant if v.get("id") == variant_id else v for v in node.get("variants") or []]
+    affected = _sync_variant_paths(graph, node, old_models, set(variant["model_ids"]), screenshot_changed)
+    storage.save_graph(graph, project_id())
+    return ok({"node": node, "variant": variant, "affected_paths": affected}, "型号差异已更新")
+
+
+@app.delete("/api/nodes/<node_id>/variants/<variant_id>")
+def api_delete_node_variant(node_id: str, variant_id: str):
+    graph = storage.load_graph(project_id())
+    node = _find_node(graph, node_id)
+    if not node:
+        return fail(f"找不到节点 {node_id}", 404)
+    existing = next((v for v in node.get("variants") or [] if v.get("id") == variant_id), None)
+    if not existing:
+        return fail("这组型号差异已不存在，请刷新后重试", 404)
+    node["variants"] = [v for v in node.get("variants") or [] if v.get("id") != variant_id]
+    affected = _sync_variant_paths(graph, node, set(existing.get("model_ids") or []), set(), True)
+    storage.save_graph(graph, project_id())
+    return ok({"node": node, "affected_paths": affected}, "型号差异已删除")
+
+
+@app.patch("/api/nodes/positions")
+def api_update_node_positions():
+    """一次提交多节点位置，避免自动布局产生多个撤销步骤。"""
+    payload = request.get_json(silent=True) or {}
+    updates = payload.get("nodes")
+    if not isinstance(updates, list):
+        return fail("节点位置格式无效")
+    graph = storage.load_graph(project_id())
+    nodes = {node.get("id"): node for node in graph.get("nodes", [])}
+    if any(nodes.get((item or {}).get("id")) is None for item in updates):
+        return fail("节点已不存在，请刷新画布后重试", 404)
+    changed = False
+    for item in updates:
+        node = nodes[item["id"]]
+        for key in ("x", "y"):
+            if key in item:
+                value = int(item[key])
+                changed = changed or node.get(key) != value
+                node[key] = value
+    if changed:
+        storage.save_graph(graph, project_id())
+    return ok({"nodes": updates}, "节点位置已更新")
 
 
 @app.delete("/api/nodes/<node_id>")
@@ -293,7 +552,7 @@ def api_create_path():
         "question": payload.get("question") or "",
         "product_category_name": payload.get("product_category_name") or "",
         "product_name": payload.get("product_name") or "",
-        "kb_wiki_id": payload.get("kb_wiki_id") or path_id,
+        "kb_wiki_id": payload.get("kb_wiki_id") or ("" if payload.get("product_name") else path_id),
         # 路径专属标注：{node_id: [{type:'rect'|'arrow'|'text', ...}]}
         # 标注只存配置，不修改原始截图；截图替换时会按节点清空。
         "annotations": payload.get("annotations") if isinstance(payload.get("annotations"), dict) else {},
@@ -304,7 +563,7 @@ def api_create_path():
     }
     graph["paths"].append(path)
     storage.save_graph(graph, project_id())
-    return ok(path, "路径已创建")
+    return ok(render_mod.path_state(graph, path), "路径已创建")
 
 
 @app.patch("/api/paths/<path_id>")
@@ -314,19 +573,60 @@ def api_update_path(path_id: str):
     path = _find_path(graph, path_id)
     if not path:
         return fail(f"找不到路径 {path_id}", 404)
-    doc_changed = any(key in payload and payload[key] != path.get(key)
-                      for key in ("title", "description", "node_ids", "annotations"))
+    shared_doc_changed = any(key in payload and payload[key] != path.get(key)
+                             for key in ("title", "description", "node_ids"))
+    before_output = output_state(path)
+    annotations_changed = ("annotations" in payload
+                           and payload["annotations"] != before_output.get("annotations"))
     for key in ("title", "description", "node_ids", "question",
-                "product_category_name", "product_name", "kb_wiki_id", "annotations", "annotation_invalidated_nodes"): 
+                "product_category_name", "product_name"):
         if key in payload:
             path[key] = payload[key]
-    # 标题、步骤或标注变化都会影响已生成的图文档。
-    if doc_changed:
-        path["stale"] = True
+    # KB binding and annotations belong to the newly selected model, while
+    # title/steps/product metadata remain shared by the whole path.
+    state_keys = ("kb_wiki_id", "annotations", "annotation_invalidated_nodes")
+    state = output_state(path, create=any(key in payload for key in state_keys))
+    for key in state_keys:
+        if key in payload:
+            state[key] = payload[key]
+    if shared_doc_changed:
+        _mark_path_outputs_stale(path)
+    if annotations_changed:
+        state["stale"] = True
     if "annotation_invalidated_nodes" in payload:
-        path["annotations_stale"] = bool(path["annotation_invalidated_nodes"])
+        state["annotations_stale"] = bool(state["annotation_invalidated_nodes"])
     storage.save_graph(graph, project_id())
     return ok(render_mod.path_state(graph, path), "路径已更新")
+
+
+@app.post("/api/paths/<path_id>/steps")
+def api_add_path_step(path_id: str):
+    """给路径追加步骤，并按需建立连接线，作为一个可撤销的原子操作。"""
+    payload = request.get_json(silent=True) or {}
+    node_id = payload.get("node_id")
+    graph = storage.load_graph(project_id())
+    path = _find_path(graph, path_id)
+    if not path:
+        return fail(f"找不到路径 {path_id}", 404)
+    if not _find_node(graph, node_id):
+        return fail("选中的步骤已不存在，请刷新画布后重试", 404)
+    node_ids = list(path.get("node_ids") or [])
+    if node_id in node_ids:
+        return fail("该步骤已在路径中", 400)
+    created_edge = None
+    previous = node_ids[-1] if node_ids else None
+    if previous and not any(edge.get("source") == previous and edge.get("target") == node_id
+                            for edge in graph.get("edges", [])):
+        created_edge = {
+            "id": graph_mod.next_id((edge.get("id") for edge in graph["edges"]), "e"),
+            "source": previous, "target": node_id, "label": "",
+        }
+        graph["edges"].append(created_edge)
+    path["node_ids"] = [*node_ids, node_id]
+    _mark_path_outputs_stale(path)
+    storage.save_graph(graph, project_id())
+    return ok({"path": render_mod.path_state(graph, path), "created_edge": created_edge},
+              "路径步骤已添加")
 
 
 @app.delete("/api/paths/<path_id>")
@@ -387,19 +687,30 @@ def _replace_screenshot(graph: dict, node: dict, filename: str, png_bytes: bytes
     for related_path in graph.get("paths", []):
         if node_id not in (related_path.get("node_ids") or []):
             continue
-        annotations = related_path.get("annotations")
-        if not isinstance(annotations, dict):
-            annotations = {}
-        had_annotations = bool(annotations.pop(node_id, None))
-        invalidated = related_path.get("annotation_invalidated_nodes")
-        if not isinstance(invalidated, list):
-            invalidated = []
-        if node_id not in invalidated:
-            invalidated.append(node_id)
-        related_path["annotations"] = annotations
-        related_path["annotation_invalidated_nodes"] = invalidated
-        related_path["annotations_stale"] = True
-        related_path["stale"] = True
+        # Default output and every configured model have independent annotations.
+        records = [related_path]
+        states = related_path.get("model_states") or {}
+        if isinstance(states, dict):
+            records.extend(state for state in states.values() if isinstance(state, dict))
+        if path_model(related_path):
+            current = output_state(related_path, create=True)
+            if all(current is not record for record in records):
+                records.append(current)
+        had_annotations = False
+        for state in records:
+            annotations = state.get("annotations")
+            if not isinstance(annotations, dict):
+                annotations = {}
+            had_annotations = bool(annotations.pop(node_id, None)) or had_annotations
+            invalidated = state.get("annotation_invalidated_nodes")
+            if not isinstance(invalidated, list):
+                invalidated = []
+            if node_id not in invalidated:
+                invalidated.append(node_id)
+            state["annotations"] = annotations
+            state["annotation_invalidated_nodes"] = invalidated
+            state["annotations_stale"] = True
+            state["stale"] = True
         if had_annotations:
             cleared_annotation_paths.append(related_path.get("id"))
     node["changed"] = changed
@@ -443,10 +754,11 @@ def api_upload_screenshot(node_id: str):
     # 沿连线找受影响路径，自动重渲染
     affected = []
     for path in render_mod.affected_paths(graph, node_id):
-        entry = {"id": path.get("id"), "title": path.get("title"), "stale": True,
-                 "rendered": False, "long_image_url": path.get("long_image_url", ""),
-                 "message": "",
-                  "annotations_stale": path.get("annotations_stale", False)}
+        state = output_state(path, create=True)
+        entry = {"id": path.get("id"), "title": path.get("title"), "model": path_model(path),
+                 "stale": True, "rendered": False,
+                 "long_image_url": state.get("long_image_url", ""), "message": "",
+                 "annotations_stale": state.get("annotations_stale", False)}
         try:
             result = render_mod.render_path(graph, path, changed_step=_changed_step_index(path, node_id))
             entry.update({
@@ -502,7 +814,32 @@ def api_upload_media():
 
 @app.get("/api/media")
 def api_list_media():
-    return ok(storage.list_media())
+    items = storage.list_media()
+    references = {}
+    for flow_file in config.FLOW_DIR.glob("*.json"):
+        try:
+            graph = storage.read_json(flow_file)
+        except (OSError, ValueError):
+            continue
+        project = graph.get("title") or flow_file.stem
+        for node in graph.get("nodes", []):
+            records = [(node, node.get("title") or node.get("id"))]
+            for variant in node.get("variants") or []:
+                models = "、".join(variant.get("model_ids") or [])
+                records.append((variant, f"{node.get('title') or node.get('id')} · {models}"))
+            for record, label in records:
+                for field, kind in (("screenshot", "current"), ("screenshot_prev", "previous")):
+                    filename = record.get(field)
+                    if filename:
+                        references.setdefault(filename, {"current": [], "previous": []})[kind].append({
+                            "project": project, "node": label,
+                        })
+    for item in items:
+        usage = references.get(item["filename"], {"current": [], "previous": []})
+        item["reference_count"] = len(usage["current"])
+        item["previous_reference_count"] = len(usage["previous"])
+        item["references"] = usage["current"][:4]
+    return ok(items)
 
 
 @app.delete("/api/media/<path:filename>")
@@ -511,9 +848,11 @@ def api_delete_media(filename: str):
     for flow_file in config.FLOW_DIR.glob("*.json"):
         graph = storage.read_json(flow_file)
         for node in graph.get("nodes", []):
-            if filename in (node.get("screenshot"), node.get("screenshot_prev")):
+            records = [node, *(node.get("variants") or [])]
+            if any(filename in (record.get("screenshot"), record.get("screenshot_prev"))
+                   for record in records):
                 return fail(f"图片仍被「{graph.get('title') or flow_file.stem}」中的节点"
-                            f"「{node.get('title') or node.get('id')}」引用，请先替换或移除引用", 409)
+                            f"「{node.get('title') or node.get('id')}」或其型号差异引用，请先替换或移除引用", 409)
     if not storage.delete_media(filename):
         return fail(f"找不到图片 {filename}", 404)
     return ok({"filename": filename}, "图片已删除")

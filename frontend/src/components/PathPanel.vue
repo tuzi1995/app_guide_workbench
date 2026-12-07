@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { state, actions } from '../store'
 import { diagnoseGraph } from '../pathDiagnostics'
 import AnnotationEditor from './AnnotationEditor.vue'
+import { outputForPath, resolveNodeForModel } from '../modelVariants'
 
 defineOptions({ name: 'PathPanel' })
 
@@ -17,8 +18,14 @@ const selectedPath = computed(() => {
   return paths.value.find((p) => p.id === id) || null
 })
 
+const selectedOutput = computed(() => outputForPath(selectedPath.value) || {})
+
 function nodeById(id) {
   return nodes.value.find((n) => n.id === id) || null
+}
+
+function effectiveNode(path, nodeId) {
+  return resolveNodeForModel(nodeById(nodeId), path?.product_name || '')
 }
 
 function shotUrl(name) {
@@ -80,12 +87,13 @@ async function submitCreate() {
 /* 路径列表                                                             */
 /* ------------------------------------------------------------------ */
 
-/** 徽标优先级：截图更新 > 已入库 > 未渲染 */
+/** 徽标优先级：截图更新 > 已入库 > 未渲染；状态来自当前型号输出。 */
 function badgeOf(path) {
-  if (!path.render_version) return { text: '未生成', type: 'muted' }
-  if (path.stale) return { text: '内容已修改，需重新生成', type: 'warn' }
-  if (path.kb_published_at && path.kb_published_version !== path.render_version) return { text: '已生成，待同步知识库', type: 'warn' }
-  if (path.kb_published_at) return { text: '已入库', type: 'ok' }
+  const output = outputForPath(path)
+  if (!output.render_version) return { text: '未生成', type: 'muted' }
+  if (output.stale) return { text: '内容已修改，需重新生成', type: 'warn' }
+  if (output.kb_published_at && output.kb_published_version !== output.render_version) return { text: '已生成，待同步知识库', type: 'warn' }
+  if (output.kb_published_at) return { text: '已入库', type: 'ok' }
   return { text: '已生成', type: 'ok' }
 }
 
@@ -94,7 +102,7 @@ function selectPath(path) {
 }
 
 function annotationsFor(path, nodeId) {
-  const value = path?.annotations?.[nodeId]
+  const value = outputForPath(path)?.annotations?.[nodeId]
   return Array.isArray(value) ? value : []
 }
 
@@ -102,26 +110,28 @@ const annotationTarget = ref(null)
 const annotationSaving = ref(false)
 
 function addAnnotation(path, nodeId) {
-  const node = nodeById(nodeId)
+  const node = effectiveNode(path, nodeId)
   if (!node?.screenshot) return actions.toast('error', '该节点还没有截图')
-  annotationTarget.value = { pathId: path.id, nodeId, screenshot: node.screenshot, title: `${path.title} / ${node.title || nodeId}`, marks: JSON.parse(JSON.stringify(annotationsFor(path, nodeId))) }
+  const model = path.product_name ? ` / ${path.product_name}` : ' / 默认内容'
+  annotationTarget.value = { pathId: path.id, nodeId, model: path.product_name || '', screenshot: node.screenshot, title: `${path.title}${model} / ${node.title || nodeId}`, marks: JSON.parse(JSON.stringify(annotationsFor(path, nodeId))) }
 }
 
 async function saveAnnotations(marks) {
   const target = annotationTarget.value
   const path = paths.value.find(p => p.id === target?.pathId)
-  if (!path || nodeById(target.nodeId)?.screenshot !== target.screenshot) {
-    actions.toast('error', '路径或截图已变化，请关闭后重新标注')
+  if (!path || path.product_name !== target.model || effectiveNode(path, target.nodeId)?.screenshot !== target.screenshot) {
+    actions.toast('error', '路径、型号或截图已变化，请关闭后重新标注')
     return
   }
   annotationSaving.value = true
   try {
-    const annotations = { ...(path.annotations || {}), [target.nodeId]: JSON.parse(JSON.stringify(marks)) }
-    await actions.updatePath(path.id, { annotations, annotation_invalidated_nodes: (path.annotation_invalidated_nodes || []).filter(id => id !== target.nodeId) })
+    const output = outputForPath(path)
+    const annotations = { ...(output.annotations || {}), [target.nodeId]: JSON.parse(JSON.stringify(marks)) }
+    await actions.updatePath(path.id, { annotations, annotation_invalidated_nodes: (output.annotation_invalidated_nodes || []).filter(id => id !== target.nodeId) })
     annotationTarget.value = null
     renderResult.value = null
     showResult.value = false
-    actions.toast('success', '标注已保存，仅当前路径生效；请重渲染长图查看结果')
+    actions.toast('success', '标注已保存，仅当前路径与型号生效；请重渲染长图查看结果')
   } catch (err) {
     actions.toast('error', `保存失败：${err.message}`)
   } finally {
@@ -130,10 +140,10 @@ async function saveAnnotations(marks) {
 }
 
 async function clearAnnotations(path, nodeId) {
-  const annotations = { ...(path.annotations || {}) }
+  const annotations = { ...(outputForPath(path)?.annotations || {}) }
   delete annotations[nodeId]
   await actions.updatePath(path.id, { annotations })
-  actions.toast('success', '该步骤标注已清除')
+  actions.toast('success', '该步骤在当前型号下的标注已清除')
 }
 
 async function removePath(path) {
@@ -156,21 +166,12 @@ function removeStep(path, nodeId) {
 }
 
 async function addStep(path, nodeId) {
-  const next = [...(path.node_ids || []), nodeId]
-  const previous = next.at(-2)
+  const previous = (path.node_ids || []).at(-1)
   const hasEdge = (state.graph.edges || []).some((edge) => edge.source === previous && edge.target === nodeId)
-  if (previous && !hasEdge && !window.confirm(`添加该步骤时会同时创建「${nodeById(previous)?.title || previous} → ${nodeById(nodeId)?.title || nodeId}」连线，继续吗？`)) return
-
-  let createdEdge
+  if (previous && !hasEdge && !window.confirm(`添加该步骤时会同时创建「${nodeById(previous)?.title || previous} → ${effectiveNode(selectedPath, nodeId)?.title || nodeId}」连线，继续吗？`)) return
   try {
-    if (previous && !hasEdge) {
-      createdEdge = await actions.createEdge({ source: previous, target: nodeId, label: '' })
-    }
-    await actions.updatePath(path.id, { node_ids: next })
+    await actions.addPathStep(path.id, nodeId)
   } catch (err) {
-    if (createdEdge?.id) {
-      try { await actions.removeEdge(createdEdge.id) } catch (_) { /* Keep the original error visible. */ }
-    }
     actions.toast('error', `添加步骤失败：${err?.message || err}`)
   }
 }
@@ -234,6 +235,11 @@ const modelsOfCategory = computed(() => {
 const fieldForm = ref({ title: '', question: '', product_category_name: '', product_name: '', kb_wiki_id: '' })
 const activeField = ref('')
 
+function wikiIdFor(path) {
+  if (!path) return ''
+  return outputForPath(path)?.kb_wiki_id || (path.product_name ? '' : path.id || '')
+}
+
 function resetFieldForm() {
   const path = selectedPath.value
   fieldForm.value = {
@@ -241,8 +247,8 @@ function resetFieldForm() {
     question: path?.question || '',
     product_category_name: path?.product_category_name || '',
     product_name: path?.product_name || '',
-    // 知识库ID 默认跟随路径 id
-    kb_wiki_id: path?.kb_wiki_id || path?.id || '',
+    // 每个型号使用自己的知识库 ID；只有默认内容才回退到路径 ID。
+    kb_wiki_id: wikiIdFor(path),
   }
 }
 
@@ -266,7 +272,7 @@ watch(
       question: p.question || '',
       product_category_name: p.product_category_name || '',
       product_name: p.product_name || '',
-      kb_wiki_id: p.kb_wiki_id || p.id || '',
+      kb_wiki_id: wikiIdFor(p),
     }
   },
   (val) => {
@@ -279,7 +285,7 @@ watch(
   { deep: true },
 )
 
-function commitField(field) {
+async function commitField(field) {
   const path = selectedPath.value
   if (!path) return
   let value = fieldForm.value[field] ?? ''
@@ -291,13 +297,20 @@ function commitField(field) {
       return
     }
   }
-  if (field === 'kb_wiki_id' && !value.trim()) value = path.id // 空则回落到路径 id
-  if ((path[field] || '') === value) return
-  actions.updatePath(path.id, { [field]: value })
-    .then(() => {
-      if (field === 'title') actions.toast('success', '路径名称已更新')
-    })
-    .catch((err) => actions.toast('error', `保存失败：${err?.message || err}`))
+  const output = outputForPath(path)
+  if (field === 'kb_wiki_id' && !value.trim()) value = output.kb_wiki_id || (path.product_name ? '' : path.id)
+  const original = field === 'kb_wiki_id' ? (output.kb_wiki_id || '') : (path[field] || '')
+  if (original === value) return
+  try {
+    await actions.updatePath(path.id, { [field]: value })
+    if (field === 'title') actions.toast('success', '路径名称已更新')
+    if (field === 'product_name') {
+      annotationTarget.value = null
+      resetResult()
+    }
+  } catch (err) {
+    actions.toast('error', `保存失败：${err?.message || err}`)
+  }
 }
 
 function onFocus(field) {
@@ -311,14 +324,19 @@ function onBlur(field) {
 }
 
 // 切换品类后，原型号可能已不在新列表里，清掉避免推库时被 Hub 判为未知型号
-function onCategoryChange() {
+async function onCategoryChange() {
   const models = modelsOfCategory.value
   if (fieldForm.value.product_name && !models.includes(fieldForm.value.product_name)) {
     fieldForm.value.product_name = ''
-    commitField('product_name')
+    await commitField('product_name')
   }
-  commitField('product_category_name')
+  await commitField('product_category_name')
   if (activeField.value === 'product_category_name') activeField.value = ''
+}
+
+function onModelChange() {
+  commitField('product_name')
+  if (activeField.value === 'product_name') activeField.value = ''
 }
 
 /* ------------------------------------------------------------------ */
@@ -340,13 +358,13 @@ function resetResult() {
   previewImage.value = ''
 }
 
-watch(() => selectedPath.value?.id, () => {
+watch(() => [selectedPath.value?.id, selectedPath.value?.product_name], () => {
   selectionEpoch += 1
   publishResult.value = null
   resetResult()
 }, { flush: 'sync' })
 
-watch(() => [selectedPath.value?.long_image_url, selectedPath.value?.stale], resetResult, { flush: 'sync' })
+watch(() => [selectedOutput.value?.long_image_url, selectedOutput.value?.stale], resetResult, { flush: 'sync' })
 
 async function toggleResult(path) {
   if (showResult.value) {
@@ -477,8 +495,14 @@ function normalizePublish(raw) {
 }
 
 async function doPublish(path) {
-  const wikiId = path.kb_wiki_id || path.id
-  if (!window.confirm(`确认推送？将更新知识库条目 ${wikiId}`)) return
+  const output = outputForPath(path)
+  const wikiId = wikiIdFor(path)
+  if (!wikiId) {
+    actions.toast('error', '请先填写当前型号对应的知识库条目 ID')
+    return
+  }
+  const model = path.product_name ? `（型号：${path.product_name}）` : '（默认内容）'
+  if (!window.confirm(`确认推送${model}？将更新知识库条目 ${wikiId}`)) return
   publishing.value = true
   const epoch = selectionEpoch
   publishResult.value = null
@@ -528,8 +552,8 @@ async function doPublish(path) {
             class="pp-diagnostic"
             :class="`is-${issue.severity}`"
             type="button"
-            :disabled="!issue.pathId"
-            @click="issue.pathId && actions.selectPath(issue.pathId)"
+            :disabled="!issue.pathId && !issue.nodeId"
+            @click="issue.pathId ? actions.selectPath(issue.pathId) : actions.selectNode(issue.nodeId)"
           >
             <span v-if="issue.pathName" class="pp-diagnostic-path">{{ issue.pathName }}</span>
             <span>{{ issue.message }}</span>
@@ -570,18 +594,22 @@ async function doPublish(path) {
         :key="path.id"
         class="pp-item"
         :class="{ 'is-active': path.id === state.selectedPathId }"
-        @click="selectPath(path)"
       >
-        <div class="pp-item-main">
-          <span class="pp-item-title">{{ path.title || path.id }}</span>
-          <span class="pp-item-steps">{{ (path.node_ids || []).length }} 步</span>
-        </div>
-        <span class="pp-badge" :class="`is-${badgeOf(path).type}`">{{ badgeOf(path).text }}</span>
+        <button class="pp-item-main" type="button" @click="selectPath(path)">
+          <span class="pp-item-heading">
+            <span class="pp-item-title" :title="path.title || path.id">{{ path.title || path.id }}</span>
+            <span class="pp-item-steps">{{ (path.node_ids || []).length }} 步</span>
+          </span>
+          <span class="pp-item-meta">
+            <span class="pp-badge" :class="`is-${badgeOf(path).type}`">{{ badgeOf(path).text }}</span>
+          </span>
+        </button>
         <button
           class="pp-del"
           type="button"
-          title="删除路径"
-          @click.stop="removePath(path)"
+          :title="`删除路径 ${path.title || path.id}`"
+          :aria-label="`删除路径 ${path.title || path.id}`"
+          @click="removePath(path)"
         >
           ×
         </button>
@@ -641,15 +669,15 @@ async function doPublish(path) {
           <li v-for="(nodeId, index) in selectedPath.node_ids" :key="`${nodeId}-${index}`" class="pp-step">
             <span class="pp-step-index">{{ index + 1 }}</span>
             <img
-              v-if="nodeById(nodeId)?.screenshot"
+              v-if="effectiveNode(selectedPath, nodeId)?.screenshot"
               class="pp-step-thumb"
-              :src="shotUrl(nodeById(nodeId).screenshot)"
-              :alt="nodeById(nodeId)?.title || nodeId"
+              :src="shotUrl(effectiveNode(selectedPath, nodeId)?.screenshot)"
+              :alt="effectiveNode(selectedPath, nodeId)?.title || nodeId"
             />
             <span v-else class="pp-step-thumb is-empty"></span>
-            <span class="pp-step-title">{{ nodeById(nodeId)?.title || nodeId }}</span>
+            <span class="pp-step-title">{{ effectiveNode(selectedPath, nodeId)?.title || nodeId }}</span>
             <span v-if="annotationsFor(selectedPath, nodeId).length" class="pp-annotated">已标注</span>
-            <span v-if="selectedPath.annotation_invalidated_nodes?.includes(nodeId)" class="pp-annotation-stale">需重标</span>
+            <span v-if="selectedOutput.annotation_invalidated_nodes?.includes(nodeId)" class="pp-annotation-stale">需重标</span>
             <button class="pp-annotate" type="button" title="添加路径专属标注" @click="addAnnotation(selectedPath, nodeId)">标注</button>
             <button v-if="annotationsFor(selectedPath, nodeId).length" class="pp-annotate-clear" type="button" title="清除标注" @click="clearAnnotations(selectedPath, nodeId)">清除</button>
             <button class="pp-step-del" type="button" title="从路径移除" @click="removeStep(selectedPath, nodeId)">
@@ -701,14 +729,15 @@ async function doPublish(path) {
           </div>
 
           <div class="pp-field">
-            <label for="pp-model">产品型号</label>
+            <label for="pp-model">当前查看 / 生成型号</label>
             <select
               id="pp-model"
               v-model="fieldForm.product_name"
               @focus="onFocus('product_name')"
+              @change="onModelChange"
               @blur="onBlur('product_name')"
             >
-              <option value="">（不填）</option>
+              <option value="">默认内容（未指定型号）</option>
               <option
                 v-for="m in (fieldForm.product_name && !modelsOfCategory.includes(fieldForm.product_name)
                   ? [fieldForm.product_name, ...modelsOfCategory]
@@ -722,13 +751,17 @@ async function doPublish(path) {
           </div>
         </div>
 
+        <p class="pp-output-scope">
+          截图、标注、生成结果和知识库条目将按「{{ selectedPath.product_name || '默认内容' }}」独立保存。
+        </p>
+
         <div class="pp-field">
           <label for="pp-wiki">知识库ID</label>
           <input
             id="pp-wiki"
             v-model="fieldForm.kb_wiki_id"
             type="text"
-            :placeholder="selectedPath.id"
+            :placeholder="selectedPath.product_name ? '填写当前型号对应的知识库条目 ID' : (selectedOutput.kb_wiki_id || selectedPath.id)"
             @focus="onFocus('kb_wiki_id')"
             @blur="onBlur('kb_wiki_id')"
           />
@@ -739,7 +772,7 @@ async function doPublish(path) {
       <section class="pp-block">
         <div class="pp-buttons">
           <button class="btn" type="button" :disabled="rendering" @click="doRender(selectedPath)">
-            {{ rendering ? '渲染中…' : '重渲染长图与文档' }}
+            {{ rendering ? '渲染中…' : selectedOutput.long_image_url ? '重渲染长图与文档' : '生成长图与文档' }}
           </button>
           <button class="btn" type="button" :disabled="publishing" @click="doPublish(selectedPath)">
             {{ publishing ? '推送中…' : '推送知识库' }}
@@ -747,7 +780,7 @@ async function doPublish(path) {
           <button
             class="btn"
             type="button"
-            :disabled="loadingResult || !selectedPath.long_image_url"
+            :disabled="loadingResult || !selectedOutput.long_image_url"
             @click="toggleResult(selectedPath)"
           >
             {{ loadingResult ? '读取中…' : '查看生成结果' }}
@@ -975,20 +1008,18 @@ async function doPublish(path) {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
-  overflow-y: auto;
+  flex: none;
 }
 
 .pp-item {
   position: relative;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid #e5e8ec;
   border-radius: 8px;
   background: #fff;
-  cursor: pointer;
   transition: border-color 0.15s, background 0.15s;
 }
 
@@ -1005,12 +1036,34 @@ async function doPublish(path) {
 .pp-item-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
   flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.pp-item-main:focus-visible {
+  outline: 2px solid #2b6cff;
+  outline-offset: 3px;
+}
+
+.pp-item-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .pp-item-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   color: #1f2430;
   overflow: hidden;
@@ -1019,13 +1072,22 @@ async function doPublish(path) {
 }
 
 .pp-item-steps {
+  flex: none;
   font-size: 11px;
-  color: #9aa1ab;
+  color: #687384;
+}
+
+.pp-item-meta {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
 }
 
 .pp-badge {
   flex: none;
+  width: fit-content;
   font-size: 11px;
+  line-height: 1.4;
   padding: 2px 7px;
   border-radius: 20px;
   border: 1px solid transparent;
@@ -1051,8 +1113,10 @@ async function doPublish(path) {
 
 .pp-del {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 28px;
+  height: 28px;
+  margin-top: -3px;
+  margin-right: -4px;
   padding: 0;
   border: none;
   border-radius: 50%;

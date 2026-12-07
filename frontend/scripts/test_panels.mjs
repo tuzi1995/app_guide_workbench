@@ -22,6 +22,8 @@ const source = `${script.content}\n${template.code.replace('export function rend
   .replaceAll("from 'vue'", `from '${import.meta.resolve('vue')}'`)
   .replaceAll('from "vue"', `from '${import.meta.resolve('vue')}'`)
   .replace("from '../store'", `from '${storeUrl}'`)
+  .replace("from '../pathDiagnostics'", `from '${new URL('../src/pathDiagnostics.js', import.meta.url).href}'`)
+  .replace("from '../modelVariants'", `from '${new URL('../src/modelVariants.js', import.meta.url).href}'`)
   .replace("from './AnnotationEditor.vue'", "from 'data:text/javascript,export default {}'")
 const { default: component } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 const originalFetch = globalThis.fetch

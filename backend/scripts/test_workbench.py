@@ -107,6 +107,70 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(response.status_code, 404)
         self.assertEqual(storage.load_graph("test")["paths"][0]["render_version"], 0)
 
+    def test_history_patch_restores_node_without_clobbering_path_publish_fields(self):
+        self.graph["nodes"][0].update({"x": 90, "y": 110})
+        self.graph["paths"][0].update({
+            "kb_published_at": "2026-12-01T10:00:00+08:00",
+            "kb_published_version": 3,
+        })
+        storage.save_graph(self.graph, "test")
+        before = copy.deepcopy(storage.load_graph("test")["nodes"][0])
+        after = {**before, "x": 10, "y": 20}
+        response = self.client.patch(self.url("/api/graph/history"), json={
+            "nodes": [{"id": "n1", "from": before, "to": after, "index": 0}],
+        })
+        self.assertEqual(response.status_code, 200)
+        graph = storage.load_graph("test")
+        self.assertEqual((graph["nodes"][0]["x"], graph["nodes"][0]["y"]), (10, 20))
+        self.assertEqual(graph["paths"][0]["kb_published_version"], 3)
+        self.assertEqual(graph["paths"][0]["kb_published_at"], "2026-12-01T10:00:00+08:00")
+
+    def test_history_patch_refuses_to_overwrite_external_edits(self):
+        response = self.client.patch(self.url("/api/graph/history"), json={
+            "nodes": [{"id": "n1", "from": {"id": "n1", "title": "旧标题"},
+                       "to": {"id": "n1", "title": "新标题"}, "index": 0}],
+        })
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(storage.load_graph("test")["nodes"][0]["title"], "步骤")
+
+    def test_add_path_step_creates_link_and_step_in_one_request(self):
+        self.graph["nodes"].append({"id": "n2", "title": "第二步", "screenshot": "new.png"})
+        storage.save_graph(self.graph, "test")
+        response = self.client.post(self.url("/api/paths/p1/steps"), json={"node_id": "n2"})
+        self.assertEqual(response.status_code, 200)
+        graph = storage.load_graph("test")
+        self.assertEqual(graph["paths"][0]["node_ids"], ["n1", "n2"])
+        self.assertEqual([(edge["source"], edge["target"]) for edge in graph["edges"]], [("n1", "n2")])
+        self.assertEqual(response.get_json()["data"]["created_edge"]["id"], "e1")
+
+    def test_history_patch_restores_deleted_path_with_render_and_publish_metadata(self):
+        self.graph["paths"][0].update({
+            "kb_published_at": "2026-12-01T10:00:00+08:00",
+            "kb_published_version": 3,
+            "long_image_url": "/media/exports/p1/3/long.png",
+            "render_version": 3,
+        })
+        path = copy.deepcopy(self.graph["paths"][0])
+        storage.save_graph(self.graph, "test")
+        self.client.delete(self.url("/api/paths/p1"))
+        response = self.client.patch(self.url("/api/graph/history"), json={
+            "paths": [{"id": "p1", "from": None, "to": path, "index": 0}],
+        })
+        self.assertEqual(response.status_code, 200)
+        restored = storage.load_graph("test")["paths"][0]
+        self.assertEqual(restored["kb_published_version"], 3)
+        self.assertEqual(restored["long_image_url"], "/media/exports/p1/3/long.png")
+        self.assertEqual(restored["node_ids"], ["n1"])
+
+    def test_media_list_marks_active_and_previous_references(self):
+        self.graph["nodes"][0]["screenshot_prev"] = "new.png"
+        storage.save_graph(self.graph, "test")
+        response = self.client.get("/api/media")
+        self.assertEqual(response.status_code, 200)
+        items = {item["filename"]: item for item in response.get_json()["data"]}
+        self.assertEqual(items["old.png"]["reference_count"], 1)
+        self.assertEqual(items["new.png"]["previous_reference_count"], 1)
+
     def test_in_use_material_cannot_be_deleted_even_from_another_project(self):
         response = self.client.delete("/api/media/old.png?project_id=other")
         self.assertEqual(response.status_code, 409)

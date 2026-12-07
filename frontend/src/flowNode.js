@@ -16,7 +16,10 @@ const STYLE_ID = 'ag-node-style'
 
 export const NODE_CSS = `
 .ag-node{width:${NODE_WIDTH}px;height:${NODE_HEIGHT}px;box-sizing:border-box;display:flex;flex-direction:column;background:#fff;border:1px solid #e5e8ec;border-radius:12px;box-shadow:0 2px 8px rgba(20,24,33,.08);overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:#1f2430;}
-.ag-node--changed{border:2px solid #f0a020;box-shadow:0 2px 12px rgba(240,160,32,.28);}
+/* 不定位 foreignObject 内的根节点：WebKit 会将 position:relative 的整张卡片漏绘。 */
+.ag-node--changed{border:1px solid #e5e8ec;border-left:4px solid #f0a020;box-shadow:0 2px 8px rgba(20,24,33,.06);}
+.ag-node--changed .ag-head{background:#fffaf2;}
+.lf-node-selected .ag-node{outline:2px solid #2b6cff;outline-offset:2px;}
 .ag-head{flex:none;display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #f0f2f5;background:#fff;}
 .ag-index{flex:none;width:20px;height:20px;border-radius:50%;background:#2b6cff;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;}
 .ag-title{flex:1;min-width:0;font-size:13px;font-weight:600;color:#1f2430;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -36,6 +39,8 @@ export const NODE_CSS = `
 .ag-btn:hover{border-color:#2b6cff;color:#2b6cff;}
 .ag-btn--danger{color:#e5484d;border-color:#f2c9cb;}
 .ag-btn--danger:hover{background:#fdf2f3;}
+/* 全图缩小时保留结构和截图，不再渲染难以点击的微型说明与按钮。 */
+.flow-editor.is-compact .ag-info,.flow-editor.is-compact .ag-footer{display:none;}
 `
 
 function escapeHtml(text) {

@@ -23,6 +23,7 @@ beforeEach(async () => {
   state.graphHistory.undo = []
   state.graphHistory.redo = []
   state.graphHistory.busy = false
+  state.graphHistory.pending = 0
   state.selectedNodeId = ''
   state.selectedEdgeId = ''
   globalThis.fetch = async (url, options = {}) => {
@@ -34,7 +35,17 @@ beforeEach(async () => {
       serverGraph = { ...serverGraph, ...body }
       data = { saved_at: 'test' }
     } else if (url === '/api/paths' && method === 'GET') data = serverGraph.paths
-    else if (url === '/api/nodes/n1' && method === 'PATCH') {
+    else if (url === '/api/graph/history' && method === 'PATCH') {
+      for (const [kind, edits] of Object.entries(body)) {
+        const list = serverGraph[kind]
+        for (const edit of edits) {
+          const index = list.findIndex(item => item.id === edit.id)
+          if (index >= 0) list.splice(index, 1)
+          if (edit.to) list.splice(Math.max(0, edit.index), 0, edit.to)
+        }
+      }
+      data = { graph: serverGraph, paths: serverGraph.paths }
+    } else if (url === '/api/nodes/n1' && method === 'PATCH') {
       Object.assign(serverGraph.nodes[0], body)
       data = serverGraph.nodes[0]
     } else throw new Error(`意外请求: ${method} ${url}`)
