@@ -1,0 +1,161 @@
+{
+  "project_id": "manual_guide",
+  "title": "产品说明书画布",
+  "updated_at": "2026-12-10T09:30:11+08:00",
+  "nodes": [
+    {
+      "id": "n12",
+      "title": "水箱版添加清洁液",
+      "action": "",
+      "description": "",
+      "screenshot": "5988c9117d8709b4.png",
+      "screenshot_prev": "",
+      "screenshot_version": 1,
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -443,
+      "y": 1967,
+      "variants": [
+        {
+          "model_ids": [
+            "P30"
+          ],
+          "action": null,
+          "description": null,
+          "screenshot": null,
+          "id": "v1"
+        }
+      ]
+    },
+    {
+      "id": "n13",
+      "title": "上下水版添加清洁液",
+      "action": "",
+      "description": "",
+      "screenshot": "76273a01f276085a.png",
+      "screenshot_prev": "",
+      "screenshot_version": 1,
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -104,
+      "y": 1967,
+      "variants": [
+        {
+          "model_ids": [
+            "P30"
+          ],
+          "action": null,
+          "description": null,
+          "screenshot": null,
+          "id": "v1"
+        }
+      ]
+    },
+    {
+      "id": "n14",
+      "title": "水箱版添加清洁液",
+      "action": "",
+      "description": "",
+      "screenshot": "d0cff7f87052e4bd.png",
+      "screenshot_prev": "",
+      "screenshot_version": 1,
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -433,
+      "y": 2395,
+      "variants": [
+        {
+          "model_ids": [
+            "G30S Ultra"
+          ],
+          "action": null,
+          "description": null,
+          "screenshot": null,
+          "id": "v1"
+        }
+      ]
+    },
+    {
+      "id": "n15",
+      "title": "上下水版添加清洁液",
+      "action": "",
+      "description": "",
+      "screenshot": "3e6bce134618470b.png",
+      "screenshot_prev": "",
+      "screenshot_version": 1,
+      "changed": false,
+      "diff_ratio": 0.0,
+      "x": -97,
+      "y": 2396,
+      "variants": [
+        {
+          "model_ids": [
+            "G30S Ultra"
+          ],
+          "action": null,
+          "description": null,
+          "screenshot": null,
+          "id": "v1"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "fff23ad4-dc0d-42e4-bbbc-e0586248dc7d",
+      "source": "n12",
+      "target": "n13",
+      "label": ""
+    },
+    {
+      "id": "e1",
+      "source": "n14",
+      "target": "n15",
+      "label": ""
+    }
+  ],
+  "paths": [
+    {
+      "id": "p5",
+      "title": "P30 添加清洁液",
+      "description": "",
+      "node_ids": [
+        "n12",
+        "n13"
+      ],
+      "question": "",
+      "product_category_name": "",
+      "product_name": "",
+      "kb_wiki_id": "p5",
+      "annotations": {},
+      "annotation_invalidated_nodes": [],
+      "annotations_stale": false,
+      "stale": false,
+      "render_version": 4,
+      "long_image_url": "/media/exports/p5/4/long.png",
+      "long_image_path": "/Users/tuzi/个人项目/One/app_guide_workbench/data/exports/p5/4/long.png",
+      "rendered_at": "2026-12-09T19:57:26+08:00"
+    },
+    {
+      "id": "p6",
+      "title": "G30S Ultra添加清洁液",
+      "description": "",
+      "node_ids": [
+        "n14",
+        "n15"
+      ],
+      "question": "",
+      "product_category_name": "",
+      "product_name": "",
+      "kb_wiki_id": "p6",
+      "annotations": {},
+      "annotation_invalidated_nodes": [],
+      "annotations_stale": false,
+      "stale": false,
+      "render_version": 2,
+      "long_image_url": "/media/exports/p6/2/long.png",
+      "long_image_path": "/Users/tuzi/个人项目/One/app_guide_workbench/data/exports/p6/2/long.png",
+      "rendered_at": "2026-12-10T09:30:11+08:00"
+    }
+  ]
+}

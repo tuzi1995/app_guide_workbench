@@ -32,14 +32,19 @@ def _node_map(graph: dict) -> dict[str, dict]:
     return {n.get("id"): n for n in graph.get("nodes", [])}
 
 
-def export_dir(path_id: str, version: int, model: str = "") -> Path:
-    parts = [path_id, model_dir_key(model)] if model else [path_id]
-    return config.EXPORT_DIR.joinpath(*parts) / str(version)
+def _export_parts(path_id: str, model: str, project_id: str) -> list[str]:
+    parts = ["projects", project_id] if project_id in (
+        config.DEFAULT_PROJECT_ID, config.MANUAL_PROJECT_ID,
+    ) else []
+    return [*parts, path_id, *([model_dir_key(model)] if model else [])]
 
 
-def export_url(path_id: str, version: int, model: str = "") -> str:
-    parts = [path_id, model_dir_key(model)] if model else [path_id]
-    return "/media/exports/" + "/".join([*parts, str(version)])
+def export_dir(path_id: str, version: int, model: str = "", project_id: str = "") -> Path:
+    return config.EXPORT_DIR.joinpath(*_export_parts(path_id, model, project_id), str(version))
+
+
+def export_url(path_id: str, version: int, model: str = "", project_id: str = "") -> str:
+    return "/media/exports/" + "/".join([*_export_parts(path_id, model, project_id), str(version)])
 
 
 def resolve_steps(graph: dict, path: dict) -> list[dict]:
@@ -102,12 +107,14 @@ def render_path(graph: dict, path: dict, *, changed_step: int | None = None,
     model = path_model(path)
     state = output_state(path, create=True)
     version = int(state.get("render_version") or 0) + 1
-    out_dir = export_dir(path.get("id", "path"), version, model)
+    path_id = path.get("id", "path")
+    project_id = graph.get("project_id", "")
+    out_dir = export_dir(path_id, version, model, project_id)
 
     # 长图
     img = imaging.build_long_image(steps)
     long_path = imaging.save_long_image(img, out_dir / "long.png")
-    long_rel = f"{export_url(path.get('id', 'path'), version, model)}/long.png"
+    long_rel = f"{export_url(path_id, version, model, project_id)}/long.png"
 
     # Markdown
     generated_at = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
@@ -118,8 +125,8 @@ def render_path(graph: dict, path: dict, *, changed_step: int | None = None,
     (out_dir / "steps.md").write_text(markdown, encoding="utf-8")
 
     # 清理旧版本，只保留最近 3 版（避免磁盘无限增长）
-    _cleanup_old_versions(path.get("id", "path"), keep=3, current=version,
-                          protected=_published_versions(path), model=model)
+    _cleanup_old_versions(out_dir.parent, keep=3, current=version,
+                          protected=_published_versions(path, project_id))
 
     state["render_version"] = version
     state["stale"] = False
@@ -145,10 +152,16 @@ def read_export(graph: dict, path: dict) -> dict:
     model = path_model(path)
     state = output_state(path)
     version = int(state.get("render_version") or 0)
-    directory = export_dir(path["id"], version, model)
+    path_id = path["id"]
+    project_id = graph.get("project_id", "")
+    legacy_url = f"{export_url(path_id, version, model)}/long.png"
+    # 已有版本继续从原来的地址读取，并保留此前对外发布的链接。
+    if state.get("long_image_url") == legacy_url:
+        project_id = ""
+    directory = export_dir(path_id, version, model, project_id)
     if not version or not (directory / "long.png").is_file() or not (directory / "steps.md").is_file():
         raise RenderError("还没有可查看的生成结果，请先生成长图与文档")
-    long_rel = f"{export_url(path['id'], version, model)}/long.png"
+    long_rel = f"{export_url(path_id, version, model, project_id)}/long.png"
     return {
         "model": model,
         "version": version,
@@ -159,13 +172,15 @@ def read_export(graph: dict, path: dict) -> dict:
     }
 
 
-def _published_versions(path: dict) -> set[int]:
+def _export_path_prefix(path_id: str, project_id: str = "", model: str = "") -> str:
+    return "/media/exports/" + "/".join(_export_parts(path_id, model, project_id)) + "/"
+
+
+def _published_versions(path: dict, project_id: str) -> set[int]:
     model = path_model(path)
     state = output_state(path)
     urls = state.get("kb_managed_image_urls") or (state.get("kb_published_result") or {}).get("image_urls") or []
-    prefix = f"/media/exports/{path.get('id')}/"
-    if model:
-        prefix += model_dir_key(model) + "/"
+    prefix = _export_path_prefix(path.get("id", "path"), project_id, model)
     versions = set()
     for url in urls:
         url_path = urlsplit(str(url)).path
@@ -176,11 +191,8 @@ def _published_versions(path: dict) -> set[int]:
     return versions
 
 
-def _cleanup_old_versions(path_id: str, keep: int = 3, current: int = 1,
-                          protected: set[int] | None = None, model: str = "") -> None:
-    base = config.EXPORT_DIR / path_id
-    if model:
-        base = base / model_dir_key(model)
+def _cleanup_old_versions(base: Path, keep: int = 3, current: int = 1,
+                          protected: set[int] | None = None) -> None:
     if not base.exists():
         return
     versions = []
@@ -252,6 +264,7 @@ def merge_kb_answer(existing_answer: str | None, block: str, path: dict) -> str:
         normalized = answer.lstrip()
         legacy_title = f"# {path.get('title') or '操作指引'}\n"
         export_keys = {
+            _export_path_prefix(path.get("id", "path"), config.MANUAL_PROJECT_ID),
             f"/media/exports/{path.get('id')}/",
             f"/media/exports/{wiki_id}/",
         }
@@ -264,7 +277,7 @@ def merge_kb_answer(existing_answer: str | None, block: str, path: dict) -> str:
     return block + "\n"
 
 
-def merge_kb_image_urls(existing_urls: Any, long_abs: str, path: dict) -> list[str]:
+def merge_kb_image_urls(existing_urls: Any, long_abs: str, path: dict, project_id: str = "") -> list[str]:
     """图片字段只维护本路径的长图，其他人工维护的图片链接原样保留。
 
     ``kb_managed_image_urls`` 记录本工作台上次写入的图片。旧版没有该字段时，
@@ -279,10 +292,9 @@ def merge_kb_image_urls(existing_urls: Any, long_abs: str, path: dict) -> list[s
         previous_managed = previous_result.get("image_urls") or []
     managed = {str(url) for url in previous_managed if url}
     managed.add(long_abs)
-    export_keys = (
-        f"/media/exports/{path.get('id')}/",
-        f"/media/exports/{wiki_id}/",
-    )
+    export_keys = [_export_path_prefix(path.get("id", "path"), project_id)]
+    if project_id != config.MANUAL_PROJECT_ID:
+        export_keys.extend([_export_path_prefix(path.get("id", "path")), _export_path_prefix(wiki_id)])
 
     preserved: list[str] = []
     for raw_url in existing_urls or []:
@@ -335,7 +347,7 @@ def publish_path(graph: dict, path: dict, render_result: dict | None = None) -> 
 
     block = build_kb_answer_block(active, render_result)
     answer = merge_kb_answer(existing.get("answer"), block, active)
-    image_urls = merge_kb_image_urls(existing.get("image_urls"), long_abs, active)
+    image_urls = merge_kb_image_urls(existing.get("image_urls"), long_abs, active, graph.get("project_id", ""))
     payload = {
         "question_wiki_id": wiki_id,
         "answer": answer,

@@ -25,4 +25,4 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 cd "$PROJECT_DIR/frontend"
-npm run dev -- --host 127.0.0.1 --port 5178 --strictPort
+npm run dev -- --host "${APP_GUIDE_FRONTEND_HOST:-127.0.0.1}" --port 5178 --strictPort

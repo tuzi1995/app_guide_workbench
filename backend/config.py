@@ -17,6 +17,7 @@ EXPORT_DIR = DATA_DIR / "exports"                          # 渲染产物：长�
 STATE_DIR = DATA_DIR / "state"                             # 运行状态（如 Hub 会话缓存）
 
 DEFAULT_PROJECT_ID = "app_guide"
+MANUAL_PROJECT_ID = "manual_guide"
 
 # ---- 服务 ----
 HOST = os.environ.get("APP_GUIDE_HOST", "127.0.0.1")

@@ -42,8 +42,11 @@ _graph_lock = threading.RLock()
 
 @app.before_request
 def lock_graph_request():
-    if (request.path == "/api/graph"
-            or request.path.startswith(("/api/nodes", "/api/edges", "/api/paths"))
+    pid = project_id()
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", pid):
+        return fail("画布 ID 无效")
+    if (request.path == "/api/graph" or request.path.startswith(
+            ("/api/graph/", "/api/nodes", "/api/edges", "/api/paths"))
             or (request.method == "DELETE" and request.path.startswith("/api/media/"))):
         _graph_lock.acquire()
         g.graph_locked = True
@@ -71,7 +74,7 @@ def fail(message: str, status: int = 400, **extra):
 
 
 def project_id() -> str:
-    """从查询参数或请求头拿项目 ID，默认 app_guide。"""
+    """从查询参数拿项目 ID，默认 app_guide。"""
     pid = (request.args.get("project_id") or "").strip()
     return pid or config.DEFAULT_PROJECT_ID
 

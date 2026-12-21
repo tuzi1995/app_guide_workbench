@@ -83,6 +83,43 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(storage.load_graph("test")["paths"][0]["render_version"], result["version"])
         self.assertEqual(len(list((config.EXPORT_DIR / "p1").iterdir())), 1)
 
+    def test_two_canvases_isolate_edits_and_exports_with_the_same_ids(self):
+        app_id, manual_id = config.DEFAULT_PROJECT_ID, config.MANUAL_PROJECT_ID
+        manual_query = f"?project_id={manual_id}"
+        app_graph = copy.deepcopy(self.graph)
+        manual_graph = copy.deepcopy(self.graph)
+        manual_graph["paths"][0]["title"] = "说明书步骤"
+        storage.save_graph(app_graph, app_id)
+        storage.save_graph(manual_graph, manual_id)
+
+        edited = self.client.patch("/api/nodes/n1" + manual_query, json={"x": 420})
+        self.assertEqual(edited.status_code, 200)
+        app_response = self.client.get("/api/graph").get_json()["data"]
+        self.assertNotEqual(app_response["nodes"][0].get("x"), 420)
+        manual_response = self.client.get("/api/graph" + manual_query).get_json()["data"]
+        self.assertEqual(manual_response["nodes"][0]["x"], 420)
+
+        render_endpoint = "/api/paths/p1/render"
+        export_endpoint = "/api/paths/p1/export"
+        app_output = self.client.post(render_endpoint).get_json()["data"]
+        manual_output = self.client.post(render_endpoint + manual_query).get_json()["data"]
+        self.assertEqual(app_output["version"], manual_output["version"])
+        self.assertNotEqual(app_output["long_image_url"], manual_output["long_image_url"])
+        self.assertEqual(self.client.get(export_endpoint).get_json()["data"]["markdown"], app_output["markdown"])
+        self.assertEqual(self.client.get(export_endpoint + manual_query).get_json()["data"]["markdown"],
+                         manual_output["markdown"])
+        for output in (app_output, manual_output):
+            with self.client.get(output["long_image_url"]) as response:
+                self.assertEqual(response.status_code, 200)
+
+    def test_moved_manual_path_can_read_its_existing_export(self):
+        manual_id = config.MANUAL_PROJECT_ID
+        result = render.render_path(self.graph, self.graph["paths"][0])
+        storage.save_graph(self.graph, manual_id)
+        response = self.client.get(f"/api/paths/p1/export?project_id={manual_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["data"]["long_image_url"], result["long_image_url"])
+
     def test_publish_tracks_the_actual_version_and_old_pin_can_be_released(self):
         path = self.graph["paths"][0]
         client = Mock()

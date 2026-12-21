@@ -47,12 +47,16 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-# ---------------------------------------------------------------- 图文档
+# --------------------------------------------------------------- 图文档
+
+def graph_title(project_id: str) -> str:
+    return "产品说明书" if project_id == config.MANUAL_PROJECT_ID else "APP 操作指引"
+
 
 def empty_graph(project_id: str = config.DEFAULT_PROJECT_ID) -> dict:
     return {
         "project_id": project_id,
-        "title": "APP 操作指引",
+        "title": graph_title(project_id),
         "updated_at": now_iso(),
         "nodes": [],
         "edges": [],
@@ -83,7 +87,7 @@ def load_graph(project_id: str = config.DEFAULT_PROJECT_ID) -> dict:
         return graph
     # 补齐缺失字段，兼容手工编辑过的文件
     graph.setdefault("project_id", project_id)
-    graph.setdefault("title", "APP 操作指引")
+    graph.setdefault("title", graph_title(project_id))
     graph.setdefault("nodes", [])
     graph.setdefault("edges", [])
     graph.setdefault("paths", [])

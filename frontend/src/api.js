@@ -2,6 +2,14 @@
 // 后端默认 http://127.0.0.1:8095，开发时由 vite.config.js 代理 /api 与 /media。
 
 const BASE = ''
+const MANUAL_CANVAS_ID = 'manual_guide'
+export const canvases = [
+  { id: 'app_guide', label: 'APP 画布', href: '/' },
+  { id: MANUAL_CANVAS_ID, label: '说明书画布', href: `/?canvas=${MANUAL_CANVAS_ID}` },
+]
+export const activeCanvas = new URLSearchParams(globalThis.location?.search).get('canvas') === MANUAL_CANVAS_ID
+  ? canvases[1]
+  : canvases[0]
 
 async function sendRequest(path, { method = 'GET', body, headers = {}, raw = false } = {}) {
   const opts = { method, headers: { ...headers } }
@@ -44,12 +52,19 @@ async function sendRequest(path, { method = 'GET', body, headers = {}, raw = fal
 const pendingWrites = new Set()
 
 function request(path, options = {}) {
+  if (activeCanvas.id === MANUAL_CANVAS_ID && /^\/api\/(graph|nodes|edges|paths)(\/|$)/.test(path)) {
+    path += `?project_id=${activeCanvas.id}`
+  }
   const pending = sendRequest(path, options)
   if (options.method && options.method !== 'GET') {
     pendingWrites.add(pending)
     pending.then(() => pendingWrites.delete(pending), () => pendingWrites.delete(pending))
   }
   return pending
+}
+
+export function waitForWrites() {
+  return Promise.all([...pendingWrites])
 }
 
 export const api = {
@@ -59,7 +74,7 @@ export const api = {
   saveGraph: async () => {
     // 各项编辑已由专用接口自动保存；先等正在提交的编辑，再确认最新画布。
     // 不用当前页面的旧快照覆盖服务端，避免覆盖其他页面或自动渲染的更新。
-    await Promise.all([...pendingWrites])
+    await waitForWrites()
     return request('/api/graph', { method: 'PUT', body: {} })
   },
   restoreGraph: (changes) => request('/api/graph/history', { method: 'PATCH', body: changes }),

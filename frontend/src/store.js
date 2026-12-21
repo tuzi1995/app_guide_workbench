@@ -1,7 +1,7 @@
 // 全局状态：画布图文档、素材库、路径列表、提示消息。
 // 组件之间不直接互相调用，统一通过这里的 state / actions 通信。
 import { reactive } from 'vue'
-import api from './api'
+import api, { waitForWrites } from './api'
 
 export const state = reactive({
   // 事实源：整张画布（节点 + 连线 + 路径）
@@ -153,6 +153,12 @@ async function moveHistory(from, to) {
 export const actions = {
   undoGraph: () => moveHistory('undo', 'redo'),
   redoGraph: () => moveHistory('redo', 'undo'),
+
+  async finishCanvasWrites() {
+    const savingEdits = state.graphHistory.pending > 0
+    await Promise.all([writeQueue, waitForWrites()])
+    if (savingEdits && state.saveStatus.phase === 'error') throw new Error(state.saveStatus.message)
+  },
 
   updateNodePositions(positions) {
     return editGraph(async () => {

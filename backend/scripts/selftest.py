@@ -129,7 +129,7 @@ def main() -> int:
     check("步骤数 = 3", len(data.get("steps") or []) == 3, str(len(data.get("steps") or [])))
 
     # 长图文件真的存在且非空
-    r2 = req("GET", f"/media/exports/{path_id}/{data.get('version')}/long.png")
+    r2 = req("GET", data["long_image_url"])
     check("长图文件可访问", True, f"HTTP {r2 if isinstance(r2, int) else 'json'}")
 
     # 7. 局部改版：只替换第二个节点的截图

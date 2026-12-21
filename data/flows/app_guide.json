@@ -1,7 +1,7 @@
 {
   "project_id": "app_guide",
   "title": "自检图",
-  "updated_at": "2026-12-02T15:52:45+08:00",
+  "updated_at": "2026-12-10T09:30:11+08:00",
   "nodes": [
     {
       "action": "",
@@ -164,7 +164,7 @@
       "changed": false,
       "diff_ratio": 0.0,
       "x": -434,
-      "y": 1107
+      "y": 978
     }
   ],
   "edges": [

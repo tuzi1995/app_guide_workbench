@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { activeCanvas, canvases } from './api'
 import { state, actions } from './store'
 import FlowEditor from './components/FlowEditor.vue'
 import MaterialPool from './components/MaterialPool.vue'
@@ -7,6 +8,26 @@ import NodeInspector from './components/NodeInspector.vue'
 import PathPanel from './components/PathPanel.vue'
 
 const activeRightPanel = ref('paths')
+const switchingCanvas = ref(false)
+
+async function switchCanvas(event, canvas) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  if (switchingCanvas.value || canvas.id === activeCanvas.id) return
+
+  // 属性表单在失焦时保存。先提交当前输入，再等画布自动保存收尾。
+  const focused = document.activeElement
+  if (focused?.closest('.layout')) focused.blur()
+  switchingCanvas.value = true
+  try {
+    await actions.finishCanvasWrites()
+    window.location.assign(canvas.href)
+  } catch (err) {
+    switchingCanvas.value = false
+    actions.toast('error', `切换画布失败：${err.message}`)
+  }
+}
+
 const saveStatusText = computed(() => {
   const phase = state.saving ? 'saving' : state.saveStatus.phase
   if (phase === 'saving') return '正在自动保存…'
@@ -35,6 +56,15 @@ watch(
         <h1 class="tb-title">APP 操作指引工作台</h1>
         <span class="tb-sub">可视化路径画布 · 局部改版自动重渲染 · 一键入库</span>
       </div>
+      <nav class="canvas-switch" aria-label="工作画布">
+        <a
+          v-for="canvas in canvases"
+          :key="canvas.id"
+          :href="canvas.href"
+          :aria-current="canvas.id === activeCanvas.id ? 'page' : undefined"
+          @click="switchCanvas($event, canvas)"
+        >{{ canvas.label }}</a>
+      </nav>
       <div class="tb-right">
         <span class="tb-hub" :class="state.hub.loggedIn ? 'is-ok' : 'is-off'">
           知识库：{{ state.hub.loggedIn ? '已连接' : '未连接' }}
@@ -55,7 +85,7 @@ watch(
     </header>
 
     <!-- 三栏主区 -->
-    <main class="layout">
+    <main class="layout" :inert="switchingCanvas">
       <aside class="col col-left">
         <MaterialPool />
       </aside>
@@ -135,7 +165,8 @@ watch(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
   padding: 10px 18px;
   background: #fff;
   border-bottom: 1px solid #e5e8ec;
@@ -153,6 +184,33 @@ watch(
   margin-top: 2px;
   font-size: 12px;
   color: #8a9099;
+}
+
+.canvas-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid #e5e8ec;
+  border-radius: 9px;
+  background: #f4f6f9;
+}
+
+.canvas-switch a {
+  border-radius: 6px;
+  padding: 6px 12px;
+  color: #5f6b7b;
+  font-size: 13px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.canvas-switch a:hover { color: #2b6cff; }
+.canvas-switch a[aria-current='page'] {
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(20, 24, 33, 0.12);
+  color: #225ad1;
+  font-weight: 600;
 }
 
 .tb-right {
