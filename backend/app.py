@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import os
+import hashlib
 import re
 import shutil
 import threading
@@ -93,8 +94,12 @@ def _mark_path_outputs_stale(path: dict) -> None:
 
 @app.get("/api/health")
 def api_health():
+    if config.STRICT:
+        storage.load_graph()
     return ok({
         "version": "1.0.0",
+        **({"one_binding": hashlib.sha256((os.environ['ONE_CODE_COMMIT'] + '|' + str(storage.flow_path().resolve())).encode()).hexdigest()}
+           if os.getenv('ONE_STRICT_DATA') == '1' else {}),
         "hub_url": config.HUB_URL,
         "public_base_url": config.PUBLIC_BASE_URL,
         "backend_time": storage.now_iso(),

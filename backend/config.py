@@ -10,7 +10,15 @@ from pathlib import Path
 # ---- 目录 ----
 BASE_DIR = Path(__file__).resolve().parent.parent          # 项目根目录
 BACKEND_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
+STRICT = os.getenv('ONE_STRICT_DATA') == '1'
+DATA_DIR = Path(os.environ['APP_GUIDE_DATA_DIR']) if STRICT else BASE_DIR / 'data'
+if STRICT and (not DATA_DIR.is_absolute() or DATA_DIR.resolve().is_relative_to(BASE_DIR)
+               or BASE_DIR.is_relative_to(DATA_DIR.resolve()) or DATA_DIR.is_symlink()
+               or any((DATA_DIR / name).resolve() != DATA_DIR.resolve() / name for name in
+                      ('flows', 'flows/app_guide.json', 'media', 'exports', 'state'))
+               or not (DATA_DIR / 'flows/app_guide.json').is_file()
+               or not (DATA_DIR / 'media').is_dir()):
+    raise RuntimeError('外置图文档或素材目录缺失，拒绝初始化')
 FLOW_DIR = DATA_DIR / "flows"                              # 事实源：各项目的图文档 JSON
 MEDIA_DIR = DATA_DIR / "media"                             # 截图库（内容寻址）
 EXPORT_DIR = DATA_DIR / "exports"                          # 渲染产物：长图 + Markdown

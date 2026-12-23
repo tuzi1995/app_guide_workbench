@@ -13,6 +13,7 @@ Hub 侧关键事实（已实测确认）：
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import requests
@@ -36,6 +37,9 @@ class KnowBaseHubClient:
         self.base_url = (base_url or config.HUB_URL).rstrip("/")
         self.username = username or config.HUB_USERNAME
         self.password = password or config.HUB_PASSWORD
+        if config.STRICT:
+            self.username = username or os.environ.get('KNOWBASE_HUB_USERNAME')
+            self.password = password or os.environ.get('KNOWBASE_HUB_PASSWORD')
         self._session = requests.Session()
         self._logged_in = False
 
@@ -44,6 +48,8 @@ class KnowBaseHubClient:
     def login(self) -> bool:
         """登录 Hub。成功返回 True。"""
         try:
+            if config.STRICT and not (self.username and self.password):
+                raise HubError('未配置受保护的知识库连接，已停止登录')
             resp = self._session.post(
                 f"{self.base_url}/login",
                 json={"username": self.username, "password": self.password},

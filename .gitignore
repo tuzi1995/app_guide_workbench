@@ -24,3 +24,28 @@ test-results/
 *.xls
 *.pkl
 *.log
+
+# Local state (existing tracked files require a separate cutover)
+/data/
+
+# Private runtime data and machine-local configuration
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.db-wal
+*.db-shm
+ai_config.json
+ai_config.local.json
+api_config.json
+config.local.json
+
+# Private database side files and credentials
+*.pickle
+*.pem
+*.key
+*.p12
+
+# Local state, review artifacts and machine settings
+/ui-*.png

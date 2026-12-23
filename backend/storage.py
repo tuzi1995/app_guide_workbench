@@ -72,13 +72,21 @@ def load_graph(project_id: str = config.DEFAULT_PROJECT_ID) -> dict:
     """读取图文档；文件不存在时返回空图并落盘，保证前端永远拿到合法结构。"""
     path = flow_path(project_id)
     if not path.exists():
+        if config.STRICT and project_id == config.DEFAULT_PROJECT_ID:
+            raise RuntimeError("外置默认图文档缺失，拒绝重建")
         graph = empty_graph(project_id)
         write_json(path, graph)
         return graph
     try:
         graph = read_json(path)
-    except (json.JSONDecodeError, OSError):
-        # 文件损坏时不要让整个服务挂掉：备份坏文件后重建空图
+        if config.STRICT and (not isinstance(graph, dict) or any(
+                key in graph and not isinstance(graph[key], list) for key in ("nodes", "edges", "paths"))):
+            raise RuntimeError("外置图文档结构错误，拒绝修改")
+    except (json.JSONDecodeError, OSError) as exc:
+        # 外置正式数据必须保留原件并停止启动。开发模式延续历史的
+        # 备份后重建行为，避免改变默认使用方式。
+        if config.STRICT:
+            raise RuntimeError(f"外置图文档损坏，已拒绝自动重建: {path}") from exc
         backup = path.with_suffix(f".broken-{datetime.now().strftime('%Y%m%d%H%M%S')}.json")
         shutil.copy2(path, backup)
         graph = empty_graph(project_id)
