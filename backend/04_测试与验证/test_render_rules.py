@@ -1,6 +1,6 @@
 """渲染与 KB 局部同步规则的离线单元测试（不需要启动服务或连接 Hub）。
 
-运行：cd backend && .venv/bin/python scripts/test_render_rules.py
+运行：cd backend && .venv/bin/python 04_测试与验证/test_render_rules.py
 """
 from __future__ import annotations
 

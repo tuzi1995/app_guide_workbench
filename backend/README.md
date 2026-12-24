@@ -39,8 +39,8 @@ cd backend && .venv/bin/python app.py
 ## 测试
 
 ```bash
-.venv/bin/python scripts/test_render_rules.py
-.venv/bin/python scripts/smoke.py
+.venv/bin/python 04_测试与验证/test_render_rules.py
+.venv/bin/python 04_测试与验证/smoke.py
 ```
 
 离线规则测试 11 项；端到端冒烟 51 项，使用独立的 `project_id=smoke_test`，不污染正式画布。

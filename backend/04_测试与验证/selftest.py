@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """端到端自检：建图 → 连线 → 路径 → 传截图 → 改版重渲染 → 推知识库。
 
-每一步都打印实际结果，方便肉眼核对。运行：.venv/bin/python scripts/selftest.py
+每一步都打印实际结果，方便肉眼核对。运行：.venv/bin/python 04_测试与验证/selftest.py
 """
 from __future__ import annotations
 

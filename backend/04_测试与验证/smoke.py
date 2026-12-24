@@ -9,7 +9,7 @@
 6. 重复推送 → 条目数不增加
 
 用法：
-    cd backend && .venv/bin/python scripts/smoke.py
+    cd backend && .venv/bin/python 04_测试与验证/smoke.py
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# 允许直接 `python scripts/smoke.py` 运行：把 backend/ 放进模块搜索路径
+# 允许直接 `python 04_测试与验证/smoke.py` 运行：把 backend/ 放进模块搜索路径
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 BASE = "http://127.0.0.1:8095"

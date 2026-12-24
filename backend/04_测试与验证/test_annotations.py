@@ -1,6 +1,6 @@
 """标注绘制、路径隔离及截图替换规则的离线 unittest。
 
-运行：python3 -B backend/scripts/test_annotations.py
+运行：python3 -B backend/04_测试与验证/test_annotations.py
 仅使用临时图片、内存图文档和 Flask test client，不读写真实 data，不连接 Hub。
 """
 from __future__ import annotations

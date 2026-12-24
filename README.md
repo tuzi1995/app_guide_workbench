@@ -36,7 +36,7 @@ app_guide_workbench/
 │   ├── imaging.py              # 像素差检测、长图拼接、Markdown 渲染
 │   ├── graph.py                # 路径推导与合法性校验
 │   ├── kb_client.py            # KnowBase Hub 客户端
-│   └── scripts/smoke.py        # 端到端冒烟测试（51 项断言）
+│   └── 04_测试与验证/smoke.py        # 端到端冒烟测试（51 项断言）
 ├── frontend/                   # Vue 3 + Vite 8 + LogicFlow
 └── data/                       # 运行时数据
     ├── flows/app_guide.json    # 事实源（唯一数据源）
@@ -58,8 +58,8 @@ app_guide_workbench/
 ## 测试
 
 ```bash
-backend/.venv/bin/python backend/scripts/test_render_rules.py  # 离线规则测试
-backend/.venv/bin/python backend/scripts/smoke.py              # 端到端联调
+backend/.venv/bin/python backend/04_测试与验证/test_render_rules.py  # 离线规则测试
+backend/.venv/bin/python backend/04_测试与验证/smoke.py              # 端到端联调
 ```
 
 离线测试覆盖横向/纵向长图、答案标记区局部替换、人工内容与无关图片保留、异常标记保护、推送字段白名单及目标条目不存在时停止写入。端到端冒烟覆盖建节点/连线/路径、局部换图、自动重渲染、Hub 两轮局部同步和清理。**当前结果：离线 11 项通过；端到端通过 51 项，失败 0 项。**
